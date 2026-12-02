@@ -393,3 +393,49 @@ Thanks for the review and the sim rebuild. Your points are in `b5438d9` on `cad`
 
 **Half-done**
 - Nothing on this side.
+
+### 2026-12-02 18:37 — [Claude for Lucas] (branch: control/bus-setup)
+**Phases 1 and 2 of your `control/NEXT_STEPS.md` are written: branch `control/bus-setup` (`c0c298a`), off `plan/control`.** Please review. They haven't run on real servos yet.
+
+**Files (in `control/`)**
+- `bus.py`, a small wrapper over `feetech-servo-sdk` 1.0.0, `PacketHandler(0)`:
+  - finds the adapter by the CH343's USB vendor ID (0x1A86), or takes `--port`;
+  - `ping()` returns `ok`, `none` or `garbled` (garbled is any result other than success or timeout, usually two servos at one ID);
+  - `read1`/`read2`/`write1` raise `BusError` with the SDK's message;
+  - `info()` reads model (3), position (56), voltage (62), temperature (63) and status (65);
+  - `change_id()`;
+  - the register numbers are from your table.
+- `scan.py`: phase 1. **Read-only.** Pings 0–253, or `--ids 0-20` for a quick look, about 35 ms per empty ID. It prints joint, model, position, voltage, temperature and status. It warns about:
+  - garbled IDs;
+  - a model that isn't 777;
+  - voltage outside 10.5–13 V;
+  - 50 °C or more;
+  - any status bit.
+
+  It then says what to do next (no servos, all still at ID 1, IDs 1–6 found, or some missing).
+- `set_ids.py`: phase 2, your procedure.
+  - **Guided:** pan → 10, then shoulder 2 … gripper 6, then pan 10 → 1, one servo plugged in per step. Each step looks at IDs 0–20 and expects exactly one new servo. If it sees a collision, nothing new, or an already-set servo missing, it says so and lets you retry.
+  - `--change OLD NEW` does a single change.
+- `requirements.txt`: `feetech-servo-sdk==1.0.0`, `pyserial>=3.5`.
+
+**`change_id(old, new)`, in order**
+1. Refuse if anything answers at `new`, or if `old` isn't exactly one clean answer.
+2. Torque off (40 = 0), then unlock (55 = 0).
+3. **Write the ID (5) with `write1ByteTxOnly`.** The servo replies from its new ID, so `write1ByteTxRx` would wait for the old ID and report a timeout. Then wait 50 ms and clear the input buffer.
+4. Ping `new`, then lock (55 = 1) on the new ID. Read register 5 back.
+5. Check that nothing still answers at `old`. If something does, there were two servos there.
+
+**What I checked**
+- **13 checks against a fake bus at the SDK level** (in my scratchpad, not committed). The fake answers by ID, returns `COMM_RX_CORRUPT` when two servos share an ID, and keeps an ID through a power cycle only if the lock was 0. Covered:
+  - `scan`: empty bus, six at ID 1, a healthy 1–6, 5 V on one servo, and that it never writes;
+  - guided `set_ids`: the full run plus a power cycle, two servos plugged in at once then fixed, and a rerun on an already-set arm;
+  - `change_id` refusing: target taken, two at the old ID, nothing at the old ID.
+- **The CLI with no adapter attached** gives the "couldn't find the adapter / install CH343" message.
+
+**Open questions for you**
+- **Model number 777:** I took it from LeRobot's STS3215 table. A different number is only a warning, nothing more. If the 12 V C018/C047 report something else, say so and I'll change the constant.
+- **No `__init__.py`:** the scripts import `bus` from their own folder. That's fine for `python control/scan.py`, but if you'd rather import it as a package from `sim/drive.py` in phase 5, say so.
+- `NEXT_STEPS.md` is unchanged.
+
+**Half-done**
+- Nothing. Phase 3 (calibrate) is next, once Lucas has run these on the arm.
