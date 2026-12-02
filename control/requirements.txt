@@ -1,0 +1,4 @@
+# Driving the real arm. Both are pure Python, so Smart App Control has nothing to block.
+#   pip install -r control/requirements.txt
+feetech-servo-sdk==1.0.0
+pyserial>=3.5
