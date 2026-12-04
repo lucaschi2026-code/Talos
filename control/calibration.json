@@ -19,7 +19,7 @@
       "offset": -407,
       "direction": -1,
       "min": 933,
-      "max": 3163
+      "max": 2071
     },
     "wrist_flex": {
       "id": 4,
@@ -49,6 +49,10 @@
     "shoulder": {
       "min": -62,
       "note": "S (back and up) stops here: set on the real arm 2026-12-04, further back was too far"
+    },
+    "elbow": {
+      "min": -2,
+      "note": "K (straighten up) stops here: set on the real arm 2026-12-04"
     }
   }
 }
