@@ -65,3 +65,9 @@
 - **What:** a MuJoCo model of the arm, built from the CAD, in [`sim/`](sim). Drive it from the keyboard, or let it pick up a 200 g block and drop it in a box by itself.
 - **Run:** on Windows, double-click `sim\run.bat`. It sets up Python the first time. [`sim/README.md`](sim/README.md) has the keys and the other platforms.
 - **Checks:** the model matches the CAD and the calcs: [`sim/check_results.md`](sim/check_results.md). The physics adds what static calcs can't, such as how fast the shoulder can lift 200 g and how wide a block the jaw can hold.
+
+## Driving the real arm
+
+- **What:** Python in [`control/`](control) drives the real servos in the same angles as the sim, with the sim window showing the real arm live. It uses the same keys as the sim, and blocks any move that would push into the table or the arm.
+- **Run:** `control\run.bat drive_real.py`, with the 12 V supply and the USB cable plugged into the servo board.
+- **Calibration:** how we made the servos and the sim agree, step by step, with what went wrong: [`control/CALIBRATION.md`](control/CALIBRATION.md). The phase plan is in [`control/NEXT_STEPS.md`](control/NEXT_STEPS.md).
