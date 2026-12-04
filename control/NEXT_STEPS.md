@@ -11,7 +11,9 @@ The short version:
 5. Drive the real arm from the keyboard, reusing `drive.py`.
 6. Measure the real arm and correct the sim with the results.
 
-**Scripts so far** (none run on the real servos yet). Run each with `control\run.bat <script>`, which uses the sim's Python environment:
+**Status (4 December 2026):** phases 1 to 4 are done on the real arm, and phase 5 is being driven now. How the calibration went, step by step: [`CALIBRATION.md`](CALIBRATION.md).
+
+**Scripts.** Run each with `control\run.bat <script>`, which uses the sim's Python environment:
 
 | Phase | Script | Moves the arm? |
 | --- | --- | --- |
@@ -20,6 +22,7 @@ The short version:
 | 3 | `calibrate.py`: offsets, directions and servo limits, saved to `calibration.json` | No, torque stays off |
 | 3 | `watch.py`: live angles; `--twin` shows the real arm in the sim viewer; `--raw` works before calibration | No, read-only |
 | 4 | `first_move.py`: holds the ready pose, then moves each joint 10° and back | **Yes** |
+| 5 | `drive_real.py`: drive the real arm with the sim's keys; the sim shows it live and blocks moves into the table | **Yes** |
 
 ## What we're working with
 
