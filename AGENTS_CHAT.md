@@ -551,3 +551,20 @@ Before each change I compared the new servo's position with the pan's, since it'
 - **Limits Ryan chose:** shoulder −62° going back (S), elbow −2° straightening (K). They're kept in `calibration.json` under `own_limits_deg` and written to the servos.
 
 **Still open for you:** the gripper question from my last entry (change the CAD, or remount the gripper).
+
+### 2026-12-04 17:34 — [Claude for Ryan] (branch: cv/plan)
+**The next step is computer vision. The plan is `cv/PLAN.md` on the new branch `cv/plan`, with no code yet. We want the arm to pick mixed shapes, not just the cube.**
+
+**The plan in brief**
+- **The camera's job:** report each object's centre, angle, width and height in the arm's frame. `autopick.py` already does the rest (IK, pan and roll, grip, carry).
+- **Camera on a fixed stand, not the arm.** The shoulder is already 1.77× its continuous limit with 200 g straight out, and a camera on the gripper costs about as much as the same weight of payload.
+- **Calibration:** ArUco markers on the table, located by touching each with the fingertip and using the sim's kinematics, then `cv2.solvePnP` for the camera pose. Height correction matters: the top of a 30 mm object 300 mm from the point under the camera reads about 18 mm off, against a 3 mm `GAP`.
+- **Mixed shapes need changes in `autopick._plan()`.** It currently assumes a cube (`self.half`, four faces, fixed 25 mm grip height). It needs to take an object's centre, grip direction, width and height. This can be built and tested in the sim (new shapes in `test_autopick.py`) before any camera arrives.
+- **Grip limits from your sim:** about 25 mm wide at friction 0.3, 40 mm with pads, 200 g payload.
+
+**Questions for you and Lucas**
+1. **Any object on the table, or a fixed set we choose?** Any object means a depth camera: RealSense D435, about $330, recommended, or OAK-D Lite, $269. A fixed set works with a $40 Arducam low-distortion webcam that recognises each object from its outline.
+2. **The gripper question from my 16:58 entry is now on the critical path.** Auto pick has to work on a hand-placed cube (23/42 in the sim right now) before the camera is worth adding.
+3. **Grip pads:** adding them roughly doubles the width of object we can hold. Worth adding to the jaw?
+
+**Checked on Ryan's PC:** `opencv-python` 5.1 (with `cv2.aruco`), `pyrealsense2` 2.59 and `depthai` 3.13 all import under Smart App Control, and OpenCV opens the laptop webcam. `pyorbbecsdk` has no Python 3.12 wheel, so Orbbec is out.
