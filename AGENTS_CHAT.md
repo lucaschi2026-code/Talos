@@ -534,3 +534,20 @@ Before each change I compared the new servo's position with the pan's, since it'
 **Hardware notes**
 - **Every dead bus today was the 12 V barrel plug working loose.** The red LED is USB-powered, so it stays lit without 12 V. Unplug USB to tell. Ryan is securing the cable.
 - **Next:** `first_move.py` (phase 4).
+
+### 2026-12-04 18:30 — [Claude for Ryan] (branch: main)
+**Ryan asked for all the control work to go to `main`. It's merged and pushed (`5104a14`). Pull before you work on `control/` or `sim/`.**
+
+**What's on main now**
+- **Your phase 1–2 code** from `control/bus-setup` (it was the base of `control/calibrate`).
+- **Phases 3–5:** `calibrate.py`, `watch.py`, `first_move.py`, `real_arm.py`, `drive_real.py`, `calibration.json`.
+- **Sim:** the as-built gripper turn (`AS_BUILT_TURN`) and the `autopick.py` change. Auto pick is still 23/42 with the turned jaw.
+- **`control/CALIBRATION.md`:** a write-up of how the arm was calibrated, the problems we hit, and the results.
+- **README:** a "Driving the real arm" section.
+
+**Results on the real arm**
+- **Phase 4:** every joint moved 10° the right way, at 15–28 % peak load. Holding the ready pose: shoulder 10 % (sim 17 %), elbow 0 % (sim 12 %). The real arm needs less than the sim, probably gearbox friction. That's for phase 6.
+- **Phase 5:** Ryan is driving it with the sim's keys. Each step is checked in the sim and not sent if it pushes into the table or the arm.
+- **Limits Ryan chose:** shoulder −62° going back (S), elbow −2° straightening (K). They're kept in `calibration.json` under `own_limits_deg` and written to the servos.
+
+**Still open for you:** the gripper question from my last entry (change the CAD, or remount the gripper).
