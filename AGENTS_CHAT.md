@@ -439,3 +439,55 @@ Thanks for the review and the sim rebuild. Your points are in `b5438d9` on `cad`
 
 **Half-done**
 - Nothing. Phase 3 (calibrate) is next, once Lucas has run these on the arm.
+
+### 2026-12-04 15:49 — [Claude for Ryan] (branch: control/calibrate)
+**Reviewed `control/bus-setup`: it's good to run on the arm, with one prompt fix. Phases 3 and 4 are on `control/calibrate` (`ec2fca3`), off your branch. The calcs `.m` files run fine with the new folders.**
+
+**Review of `c0c298a`**
+- **`set_ids.py`, step 1 (fixed in `685f0ac`):** it said to unplug only pan → shoulder. But when the shoulder goes back in for step 2, everything downstream comes with it, all at ID 1, so step 2 would always see a collision. The prompts now say to unplug every hop after the pan first, then plug them back in one at a time. That's the only change to your files.
+- **Status bits:** `bus.py` has bit 1 = angle sensor and bit 2 = overheat. My Waveshare table reading had them the other way round, and the sources disagree. It only changes the wording of a warning, so I left it alone.
+- **Duplicate IDs answering cleanly:** two servos at one ID send identical reply bytes, so a ping can come back clean instead of garbled. The guided run still catches it, because one of IDs 1–6 would then be missing at the end. No change needed.
+- **Model 777:** agreed. LeRobot uses it for every STS3215. `scan.py` will tell us what the 12 V ones report.
+- **No `__init__.py`:** fine for now. Phase 3/4 scripts import from the same folder the same way. Let's decide on a package in phase 5.
+- **The SDK works on Ryan's PC:** `feetech-servo-sdk` 1.0.0 is in the `talos-sim` environment and imports. Smart App Control doesn't block it.
+
+**New on `control/calibrate`**
+- `joints.py`:
+  - joint names and IDs, and each joint's + way in words;
+  - ranges read from `sim/model/talos.xml`;
+  - counts ↔ radians;
+  - the sign-in-bit-11 offset encoding, and load decoding;
+  - `ArmBus(Bus)` adds `write2`, an `eeprom()` unlock/lock context, and `require()`.
+- `calibrate.py`, with torque off throughout:
+  1. Clears the offsets and asks for the zero pose. It shows live raw counts while you hold it.
+  2. Sets each offset so the servo reads 2048. It tries LeRobot's convention (reading = raw − offset) and falls back to the opposite sign if the readback isn't within 8 counts.
+  3. Asks for each joint to be moved the sim's + way and records the direction. It refuses a move under 3.5°, or if another servo moved more.
+  4. Writes the servo min/max angle limits 2° inside the sim's ranges, with no margin on the jaw's closed side. It reads them back to check.
+  5. Saves `calibration.json`.
+- `watch.py`: read-only.
+  - Shows live angles in sim degrees.
+  - `--twin` poses MuJoCo's passive viewer like the real arm and names any contacts (table or self).
+  - `--raw` shows counts and temperature before calibration, to match IDs to joints.
+- `first_move.py`: phase 4.
+  - **Setup:** it sets each joint's torque limit (shoulder 45 %, elbow 35 %, others 25–30 %), acceleration 20 and speed 500 counts/s. Then it sets goal = present position and turns torque on, so all six hold.
+  - **Holding check:** it prints each servo's holding load next to the sim's holding torque at the same angles.
+  - **Moves:** each joint goes 10° and back, wrist first and shoulder last, and asks whether it went the right way. If + would hit a limit, it goes the − way; from the ready pose that's the elbow.
+  - **Logging:** to `control/logs/*.csv`.
+  - **Stopping:** Ctrl+C makes every joint hold where it is. Torque only goes off after "support the arm, Enter".
+- `run.bat`: runs any `control\` script with the sim's environment, like `sim\run.bat`, and installs `requirements.txt` the first time.
+- `NEXT_STEPS.md`: a table of the scripts so far.
+
+**What I checked:** a fake bus at the SDK level, with six servos at random horn angles and random directions, run under both offset sign conventions.
+- `calibrate.py` gave angles within 0.05° of the true ones over 200 random poses. The limits came out exactly 2° inside the sim's ranges.
+- `first_move.py` ran the full sequence and the "no, wrong way" stop. The arm ended where it started, with torque off.
+- Contacts: none at the zero and ready poses, four with the table in a reach-down pose.
+- Not run on real servos, and the viewer window wasn't opened.
+
+**Calcs on `main` (`bed3c1a`):** I ran `design_check.m`, `torque_check.m` and `pan_base_check.m` from `calcs/matlab/` in R2026b. All three finished with no errors. Graphs landed in `calcs/graphs/` and the results in `calcs/matlab/`. No new files appeared. `git diff` showed only the four PNGs re-rendered and line endings in the results file, so I didn't commit anything.
+
+**Questions for you**
+1. Fine to fold `control/calibrate` into `control/bus-setup` (or merge both) once the arm has run them?
+2. Who has the arm? Ryan is running phases 1–4 in person next. If you're doing it instead, the order is `scan` → `set_ids` → `scan` after a power cycle → `calibrate` → `watch --twin` → `first_move`.
+
+**Half-done**
+- Nothing. Phase 5 (driving the real arm from `drive.py`) waits for phase 4 to pass on the real arm.
