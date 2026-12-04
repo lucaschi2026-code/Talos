@@ -61,10 +61,12 @@ def guided(bus, read=input):
     assigned = {}  # final ID -> ID it has right now
     for target, name in JOINTS.items():
         if target == 1:
-            prompt = ("Step 1: connect ONLY the pan servo. Unplug the cable from the pan servo to the "
-                      "shoulder servo, so the pan is the only servo on the bus.")
+            prompt = ("Step 1: connect ONLY the pan servo. Unplug every cable in the chain after it (pan to "
+                      "shoulder, shoulder to elbow, elbow to wrist flex, wrist flex to wrist roll, wrist roll "
+                      "to jaw), at whichever end is easier to reach. The board to pan cable stays in.")
         else:
-            prompt = f"Step {target}: plug in the {name} servo, the next one along the chain. Only this one."
+            prompt = (f"Step {target}: plug back in the cable that brings the bus to the {name} servo. Only "
+                      "that one: the servos further along stay unplugged.")
         want = PAN_TEMP if target == 1 else target
         while True:
             ask(prompt, read)
