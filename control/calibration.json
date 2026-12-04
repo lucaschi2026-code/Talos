@@ -1,0 +1,48 @@
+{
+  "joints": {
+    "pan": {
+      "id": 1,
+      "offset": -1041,
+      "direction": -1,
+      "min": 819,
+      "max": 3277
+    },
+    "shoulder": {
+      "id": 2,
+      "offset": -1902,
+      "direction": -1,
+      "min": 933,
+      "max": 3163
+    },
+    "elbow": {
+      "id": 3,
+      "offset": -407,
+      "direction": -1,
+      "min": 933,
+      "max": 3163
+    },
+    "wrist_flex": {
+      "id": 4,
+      "offset": 1307,
+      "direction": -1,
+      "min": 990,
+      "max": 3163
+    },
+    "wrist_roll": {
+      "id": 5,
+      "offset": 41,
+      "direction": -1,
+      "min": 364,
+      "max": 3732
+    },
+    "gripper": {
+      "id": 6,
+      "offset": -1135,
+      "direction": 1,
+      "min": 1991,
+      "max": 3334
+    }
+  },
+  "units": "counts; reading 2048 = the sim's 0; direction +1 means the reading rises as the joint moves the sim's + way",
+  "date": "2026-12-04"
+}

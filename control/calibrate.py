@@ -25,6 +25,7 @@ from joints import (CENTRE, IDS, MAX_ANGLE, MIN_ANGLE, NAMES, OFFSET, PLUS, ArmB
                     encode_offset, load_calibration, save_calibration, sim_ranges, to_ticks, wait_for_enter)
 
 MARGIN_DEG = 2          # servo limits sit this far inside the sim's range
+JAW_SQUEEZE_DEG = 5     # the jaw's limit sits this far past closed
 MIN_MOVE = 40           # counts (3.5 deg): a smaller move doesn't count as moving the joint
 ZERO_TOLERANCE = 8      # counts: how close to 2048 a servo must read after its offset is set
 
@@ -112,8 +113,10 @@ def limits_for(name, direction, ranges):
     """Servo angle limits, in counts, for one joint."""
     lo, hi = ranges[name]
     margin = MARGIN_DEG * 3.141592653589793 / 180
-    # The jaw closes onto the fixed finger at 0: no margin on that side, or it couldn't close fully.
-    lo += 0 if name == "gripper" else margin
+    # The jaw closes onto the fixed finger at 0. Let it go a little past, so it can squeeze shut: on
+    # the real arm it closed 2 deg further than the zero pose's "closed". Its low torque limit keeps
+    # that gentle.
+    lo += -JAW_SQUEEZE_DEG * 3.141592653589793 / 180 if name == "gripper" else margin
     hi -= margin
     a, b = to_ticks(lo, direction), to_ticks(hi, direction)
     return min(a, b), max(a, b)
