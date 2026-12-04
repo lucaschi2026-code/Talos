@@ -91,11 +91,16 @@ class AutoPick:
         self.L1 = m.body("forearm_link").pos[0]                  # shoulder -> elbow
         self.L2 = m.body("wrist_link").pos[0]                    # elbow -> wrist flex
         self.D = m.body("gripper_link").pos[0] + m.site("tool").pos[0]  # wrist flex -> tool point
-        # Which way wrist roll turns the jaw, seen from above. At roll 0 the jaw opens away from the base.
-        scratch.qpos[:5] = (0, *self._ik(0.19, Z_LOW), 0.3)
-        mujoco.mj_kinematics(m, scratch)
-        opens = scratch.body("gripper_link").xmat.reshape(3, 3)[:, 2]
-        self.roll_sign = np.sign(np.arctan2(opens[1], opens[0]))
+        # Which way the jaw opens at roll 0, seen from above, relative to the arm's reach (away from
+        # the base in the CAD; towards it on the real arm, whose gripper sits half a turn round), and
+        # which way wrist roll turns it.
+        def opens_at(roll):
+            scratch.qpos[:5] = (0, *self._ik(0.19, Z_LOW), roll)
+            mujoco.mj_kinematics(m, scratch)
+            opens = scratch.body("gripper_link").xmat.reshape(3, 3)[:, 2]
+            return np.arctan2(opens[1], opens[0])
+        self.open0 = opens_at(0.0)
+        self.roll_sign = np.sign(wrap(opens_at(0.3) - self.open0))
 
     def _ik(self, r, z):
         """Shoulder, elbow and wrist flex for a straight-down gripper with the tool point at radius r,
@@ -119,11 +124,11 @@ class AutoPick:
         if abs(R[2, up]) < np.cos(np.radians(5)) or c[2] > self.half + 0.005:
             raise PlanError("The block isn't sitting flat on the table. Press R, or B to place it.")
         side = R[:, (up + 1) % 3]
-        face = self._grip_face(np.arctan2(side[1], side[0]), np.arctan2(c[1], c[0]))
+        face = self._grip_face(np.arctan2(side[1], side[0]), np.arctan2(c[1], c[0]) + self.open0)
         opens = np.array([np.cos(face), np.sin(face)])
         tool = c[:2] - (self.half - 0.0005 + GAP) * opens  # the pad face sits 0.5 mm in from the tool point
         pan, r = np.arctan2(tool[1], tool[0]), np.hypot(*tool)
-        roll = self.roll_sign * wrap(face - pan)
+        roll = self.roll_sign * wrap(face - pan - self.open0)
         self.target = dict(x=c[0], y=c[1], face=face, pan=pan, roll=roll, r=r)
 
         limit = None

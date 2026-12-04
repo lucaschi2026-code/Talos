@@ -278,6 +278,13 @@ def convex_pieces(mesh, use_coacd, threshold, max_hulls):
 
 # ---------------------------------------------------------------- MJCF
 
+# Where the real arm was assembled differently from the CAD. The real gripper sits half a turn round
+# the wrist roll axis from cad/talos_arm.py: with the roll at its cable-safe centre, the moving jaw
+# is on the other side. Turning the sim's gripper the same way keeps roll 0 at that centre, so the
+# sim matches the calibrated arm (control/calibration.json). Found on the real arm on 2026-12-04.
+AS_BUILT_TURN = {"gripper_link": "0 1 0 0"}   # 180 deg about the roll axis (x)
+
+
 def fmt(values, digits=6):
     return " ".join(f"{float(v):.{digits}f}".rstrip("0").rstrip(".") if v else "0" for v in values)
 
@@ -299,6 +306,10 @@ def body_xml(name, table, info, depth):
         attrs = f'name="{name}" pos="{fmt(M[:3, 3] / 1000)}"'
         if not np.allclose(M[:3, :3], np.eye(3)):
             attrs += f' quat="{fmt(quat_of(M[:3, :3]))}"'
+            if name in AS_BUILT_TURN:
+                raise SystemExit(f"{name} already has a rotation; combine it with AS_BUILT_TURN by hand.")
+        if name in AS_BUILT_TURN:
+            attrs += f' quat="{AS_BUILT_TURN[name]}"'
         lines.append(f'{pad}<body {attrs}>')
         lo, hi = np.radians(LIMITS_DEG[joint])
         lines.append(f'{pad}  <joint name="{joint}" class="sts3215" axis="{fmt(axis)}" range="{lo:.6f} {hi:.6f}"/>')

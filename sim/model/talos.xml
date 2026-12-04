@@ -260,7 +260,7 @@
               <geom class="collision" mesh="wrist_link__hull11"/>
               <geom class="collision" mesh="wrist_link__hull12"/>
               <geom class="collision" mesh="wrist_link__hull13"/>
-              <body name="gripper_link" pos="0.063 0 0">
+              <body name="gripper_link" pos="0.063 0 0" quat="0 1 0 0">
                 <joint name="wrist_roll" class="sts3215" axis="1 0 0" range="-2.617994 2.617994"/>
                 <inertial pos="0.034191 -0.000197 0.003155" mass="0.089784" fullinertia="0.000014967 0.000048353 0.000048863 -0.000000165 0.000005385 0.00000003"/>
                 <geom class="visual" mesh="gripper_link__horn" material="horn"/>
