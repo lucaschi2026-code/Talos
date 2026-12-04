@@ -11,6 +11,16 @@ The short version:
 5. Drive the real arm from the keyboard, reusing `drive.py`.
 6. Measure the real arm and correct the sim with the results.
 
+**Scripts so far** (none run on the real servos yet). Run each with `control\run.bat <script>`, which uses the sim's Python environment:
+
+| Phase | Script | Moves the arm? |
+| --- | --- | --- |
+| 1 | `scan.py`: finds every servo and reports its health | No, read-only |
+| 2 | `set_ids.py`: gives each servo its ID, one at a time | No, but turns torque off |
+| 3 | `calibrate.py`: offsets, directions and servo limits, saved to `calibration.json` | No, torque stays off |
+| 3 | `watch.py`: live angles; `--twin` shows the real arm in the sim viewer; `--raw` works before calibration | No, read-only |
+| 4 | `first_move.py`: holds the ready pose, then moves each joint 10° and back | **Yes** |
+
 ## What we're working with
 
 | Part | What matters for the software |
