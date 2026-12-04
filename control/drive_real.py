@@ -197,7 +197,7 @@ def main():
         rows.append(f"x {tip[0]:.0f}   y {tip[1]:.0f}   z {tip[2]:.0f}")
         mujoco.mjr_overlay(font, mujoco.mjtGridPos.mjGRID_BOTTOMLEFT, view, "\n".join(names), "\n".join(rows), ctx)
         if ui["lost"]:
-            state = "ARM NOT ANSWERING: check the 12 V plug. Nothing is being sent."
+            state = "ARM NOT ANSWERING: check the 12 V plug and the USB cable. Nothing is being sent."
         else:
             state = "HOLDING / DRIVING" if ui["torque"] else "LIMP (torque off): press T to hold"
         mujoco.mjr_overlay(font, mujoco.mjtGridPos.mjGRID_TOPRIGHT, view, "REAL ARM", state + "\n" + ui["note"], ctx)

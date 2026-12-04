@@ -6,6 +6,7 @@ control loop can run at the sim's frame rate.
 
 import numpy as np
 import scservo_sdk as scs
+from serial import SerialException
 
 from bus import TORQUE, BusError
 from joints import (ACCELERATION, GOAL_POSITION, GOAL_SPEED, NAMES, PRESENT_POSITION, TORQUE_LIMIT, ArmBus,
@@ -45,7 +46,14 @@ class RealArm:
             self.bus.write2(sid, GOAL_SPEED, SPEED)
 
     def read(self):
-        """(angles in rad, loads in % of max, signed). One sync read; falls back to one read per servo."""
+        """(angles in rad, loads in % of max, signed). A pulled USB cable comes out as a BusError."""
+        try:
+            return self._read()
+        except SerialException as e:
+            raise BusError(f"USB: {e}") from e
+
+    def _read(self):
+        """One sync read; falls back to one read per servo."""
         if self.reader.txRxPacket() == scs.COMM_SUCCESS and all(
                 self.reader.isAvailable(sid, PRESENT_POSITION, 6) for sid in self.ids):
             pos = [self.reader.getData(sid, PRESENT_POSITION, 2) for sid in self.ids]
@@ -63,7 +71,10 @@ class RealArm:
         for sid, a, d in zip(self.ids, angles, self.dirs):
             t = to_ticks(a, d)
             self.writer.addParam(sid, [t & 0xFF, (t >> 8) & 0xFF])
-        result = self.writer.txPacket()
+        try:
+            result = self.writer.txPacket()
+        except SerialException as e:
+            raise BusError(f"USB: {e}") from e
         if result != scs.COMM_SUCCESS:
             raise BusError(f"sync write: {self.bus.packet.getTxRxResult(result)}")
         return angles
