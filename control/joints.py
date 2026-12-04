@@ -17,6 +17,8 @@ from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
+import scservo_sdk as scs
+
 from bus import LOCK, MAX_ANGLE, MIN_ANGLE, PRESENT_POSITION, TEMPERATURE, TORQUE, Bus, BusError  # noqa: F401
 
 HERE = Path(__file__).resolve().parent
@@ -131,12 +133,54 @@ def wait_for_enter(render, every=0.1):
             time.sleep(0.01)
 
 
+TRIES = 3          # a servo now and then drops its reply, most often to an EEPROM write
+
+
 class ArmBus(Bus):
-    """Bus, plus the two-byte writes and EEPROM handling that calibration and motion need."""
+    """Bus, plus the two-byte writes and EEPROM handling that calibration and motion need.
+
+    Reads and writes are retried. A write whose reply goes missing has usually still been done
+    (seen on the real arm: the elbow saved an offset but its reply never came), so it's read
+    back before it's sent again.
+    """
+
+    def _retry(self, attempt):
+        for i in range(TRIES):
+            try:
+                return attempt()
+            except BusError:
+                if i == TRIES - 1:
+                    raise
+                time.sleep(0.03)
+                self.port.ser.reset_input_buffer()
+
+    def read1(self, sid, reg):
+        return self._retry(lambda: Bus.read1(self, sid, reg))
+
+    def read2(self, sid, reg):
+        return self._retry(lambda: Bus.read2(self, sid, reg))
+
+    def _write(self, sid, reg, value, size):
+        send = self.packet.write1ByteTxRx if size == 1 else self.packet.write2ByteTxRx
+        read = Bus.read1 if size == 1 else Bus.read2
+        for i in range(TRIES):
+            result, _ = send(self.port, sid, reg, value)
+            if result == scs.COMM_SUCCESS:
+                return
+            time.sleep(0.03)
+            self.port.ser.reset_input_buffer()
+            try:
+                if read(self, sid, reg) == value:
+                    return            # it was written; only the reply was lost
+            except BusError:
+                pass
+        self._check(sid, f"write register {reg} ({TRIES} tries)", result)
+
+    def write1(self, sid, reg, value):
+        self._write(sid, reg, value, 1)
 
     def write2(self, sid, reg, value):
-        result, _ = self.packet.write2ByteTxRx(self.port, sid, reg, value)
-        self._check(sid, f"write register {reg}", result)
+        self._write(sid, reg, value, 2)
 
     def position(self, sid):
         return self.read2(sid, PRESENT_POSITION)
@@ -151,10 +195,11 @@ class ArmBus(Bus):
     def eeprom(self, sid):
         """Unlock a servo's EEPROM for the writes inside the block, then lock it again."""
         self.write1(sid, LOCK, 0)
+        time.sleep(0.02)
         try:
             yield
         finally:
-            time.sleep(0.01)
+            time.sleep(0.02)
             self.write1(sid, LOCK, 1)
 
     def require(self, ids):
