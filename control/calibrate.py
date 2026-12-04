@@ -16,6 +16,7 @@ The servos' torque is off the whole time: support the arm.
 """
 
 import argparse
+import math
 import statistics
 import sys
 import time
@@ -109,8 +110,9 @@ def find_directions(bus):
     return directions
 
 
-def limits_for(name, direction, ranges):
-    """Servo angle limits, in counts, for one joint."""
+def limits_for(name, direction, ranges, own=None):
+    """Servo angle limits, in counts, for one joint. `own` is {"min": deg, "max": deg}, tighter limits
+    the team chose on the real arm (calibration.json's "own_limits_deg")."""
     lo, hi = ranges[name]
     margin = MARGIN_DEG * 3.141592653589793 / 180
     # The jaw closes onto the fixed finger at 0. Let it go a little past, so it can squeeze shut: on
@@ -118,6 +120,9 @@ def limits_for(name, direction, ranges):
     # that gentle.
     lo += -JAW_SQUEEZE_DEG * 3.141592653589793 / 180 if name == "gripper" else margin
     hi -= margin
+    if own:
+        lo = max(lo, math.radians(own.get("min", -1e9)))
+        hi = min(hi, math.radians(own.get("max", 1e9)))
     a, b = to_ticks(lo, direction), to_ticks(hi, direction)
     return min(a, b), max(a, b)
 
@@ -127,7 +132,7 @@ def write_limits(bus, cal):
     print("\nStep 3 of 3: the servos' own angle limits, from the sim's ranges.")
     for name in NAMES:
         j = cal["joints"][name]
-        low, high = limits_for(name, j["direction"], ranges)
+        low, high = limits_for(name, j["direction"], ranges, cal.get("own_limits_deg", {}).get(name))
         if not 0 <= low < high <= 4095:
             raise BusError(f"{name}: limits {low}-{high} fall off the 0-4095 scale. Is the zero pose right?")
         with bus.eeprom(j["id"]):

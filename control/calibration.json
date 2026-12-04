@@ -12,7 +12,7 @@
       "offset": -1902,
       "direction": -1,
       "min": 933,
-      "max": 3163
+      "max": 2753
     },
     "elbow": {
       "id": 3,
@@ -44,5 +44,11 @@
     }
   },
   "units": "counts; reading 2048 = the sim's 0; direction +1 means the reading rises as the joint moves the sim's + way",
-  "date": "2026-12-04"
+  "date": "2026-12-04",
+  "own_limits_deg": {
+    "shoulder": {
+      "min": -62,
+      "note": "S (back and up) stops here: set on the real arm 2026-12-04, further back was too far"
+    }
+  }
 }
