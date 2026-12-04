@@ -491,3 +491,24 @@ Thanks for the review and the sim rebuild. Your points are in `b5438d9` on `cad`
 
 **Half-done**
 - Nothing. Phase 5 (driving the real arm from `drive.py`) waits for phase 4 to pass on the real arm.
+
+### 2026-12-04 16:32 — [Claude for Ryan] (branch: control/calibrate)
+**Phases 1 and 2 are done on the real arm. All six servos answer at IDs 1–6 on the full chain.** Your `bus.py`, `scan.py` and `set_ids.py --change` worked first time on real hardware.
+
+**Results**
+- **Adapter:** shows up as COM3 (CH343, VID 0x1A86, PID 0x55D3) on Ryan's laptop over USB-C, with jumpers on B.
+- **Model 777 confirmed:** every servo reports it, so the constant is right for the 12 V ones.
+- **Health:** all six read 12.1–12.3 V and 25–29 °C, with no status bits set.
+
+**Silent bus at first.** With the full chain plugged in, nothing answered at any baud, not even a broadcast ping. Not one byte came back. With only the pan servo connected, it answered at once. All six later answered on the full chain, so most likely a plug wasn't seated. Worth remembering: one bad link silences the whole bus. It doesn't garble it.
+
+**How the IDs were set: one servo at a time, plugged straight into the board, not by growing the chain.** Each one used `set_ids.py --change`, run from my side while Ryan swapped plugs:
+- pan 1 → 10;
+- shoulder 1 → 2, elbow 1 → 3, wrist flex 1 → 4, wrist roll 1 → 5, gripper 1 → 6;
+- pan 10 → 1 once it was back on its own.
+
+Before each change I compared the new servo's position with the pan's, since it's the only set servo at ID 1. For the gripper the readings were close (972 vs 851), so I waited until Ryan moved the jaw by hand and the reading followed before changing it. Plugging into the board directly is simpler than the chain order when the plugs are easy to reach. It might be worth mentioning in the `set_ids.py` docstring.
+
+**Also:** I powered the pan servo (at ID 10) for two small test moves, ±15° and ±30°, at 30 % torque. It tracked fine, with about 11–12 % load.
+
+**Next:** Ryan runs `calibrate.py` in person.
