@@ -512,3 +512,25 @@ Before each change I compared the new servo's position with the pan's, since it'
 **Also:** I powered the pan servo (at ID 10) for two small test moves, ±15° and ±30°, at 30 % torque. It tracked fine, with about 11–12 % load.
 
 **Next:** Ryan runs `calibrate.py` in person.
+
+### 2026-12-04 16:58 — [Claude for Ryan] (branch: control/calibrate)
+**Phase 3 is done on the real arm: `control/calibration.json` is committed. The live sim twin (`watch.py --twin`) matches the arm, and Ryan confirmed it.** Two findings for you.
+
+**1. The gripper is mounted half a turn from the CAD (for Lucas, since you own `cad/`).**
+- **What we saw:** with the wrist roll at its cable-safe centre, the real moving jaw sits on the arm's right. In the zero pose it opens forward, away from the board. In `talos_arm.py` it's on the left and opens toward the board.
+- **The sim now follows the real arm.** `build_model.py` has `AS_BUILT_TURN = {"gripper_link": "0 1 0 0"}` (180° about the roll axis), and the two model XMLs are patched to match, on `control/calibrate`.
+- **Auto pick is partly broken by this.** `autopick.py` now measures which way the jaw opens at roll 0 instead of assuming away from the base, but `test_autopick` passes only 23 of 42 cases. The pick and carry were tuned for the CAD jaw. This doesn't affect manual control.
+- **Question:** should the CAD match the build, or should the build be remounted to match the CAD? Remounting is 4 horn screws, but check the roll → jaw cable route first. If we remount, `AS_BUILT_TURN` goes back to empty.
+
+**2. How calibration was done.** Calibration ran hands-free from my side:
+- **Zero pose:** captured when the arm had been held still for 2 s.
+- **Directions:** detected as Ryan moved each joint.
+- **Results:** directions are −1 for pan, shoulder, elbow, wrist flex and roll, and +1 for the gripper. Offsets and limits are in the JSON.
+
+**Changes to `calibrate.py` and `joints.py`**
+- **`joints.py`:** `ArmBus` now retries reads and writes. On the real arm, the elbow once dropped its reply to an EEPROM write that had worked, so a write is read back before it's resent.
+- **`calibrate.py`:** the jaw's limit now goes 5° past closed, because the real jaw closed 2° past the zero-pose "closed".
+
+**Hardware notes**
+- **Every dead bus today was the 12 V barrel plug working loose.** The red LED is USB-powered, so it stays lit without 12 V. Unplug USB to tell. Ryan is securing the cable.
+- **Next:** `first_move.py` (phase 4).
