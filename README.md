@@ -56,7 +56,7 @@
 ## Printing
 
 - **Setup:** Ender 3 V3 KE, 0.4 mm nozzle, Creality PLA, 0.2 mm layers, 3 walls, 20 % infill.
-- **Files:** print-ready 3MFs are in [`cad/print/`](cad/print), already turned onto their print face. STEPs are in [`cad/step/`](cad/step).
+- **Files:** print-ready 3MFs are in [`cad/print/`](cad/print), already turned onto their print face. STEPs are in [`cad/step/`](cad/step). SolidWorks parts and the mated assembly are in [`cad/solidworks/`](cad/solidworks): open `TAL-000_general-assembly_rev-A.SLDASM` and drag the arm. The joints J1–J6 are limit mates over the same ranges as the sim; SolidWorks measures them 0–360°, so a mate reads the joint angle + 180.
 - **Order:** print the fit gauge (TAL-111) first, then the test pieces, then the arm.
 - **Calcs:** torque, stress and payload checks are in [`calcs/`](calcs).
 
