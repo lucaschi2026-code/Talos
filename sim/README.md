@@ -90,8 +90,8 @@ The readout shows each joint's angle and its motor torque averaged over about 1 
 | --- | --- |
 | Shapes | `cad/talos_arm_zero.step` (`cad` branch) |
 | Joint positions | `cad/talos_arm.py` (`cad` branch), checked against the STEP on every build |
-| Masses | The PLA model in `calcs/design_check.py`: 1.24 g/cm³, 1.2 mm perimeters, 20 % infill, 61 g per servo |
-| Shoulder, elbow, wrist flex and gripper limits | CAD collision sweep in `calcs/design_check_results.md` |
+| Masses | The PLA model in `calcs/python/design_check.py`: 1.24 g/cm³, 1.2 mm perimeters, 20 % infill, 61 g per servo |
+| Shoulder, elbow, wrist flex and gripper limits | CAD collision sweep in `calcs/matlab/design_check_results.md` |
 | Pan and wrist roll limits | Cable limits in `cad/README.md` on the `cad` branch (±110°, ±150°) |
 | Stall torque | 2.94 N·m, as in `calcs/` |
 | Servo gains, damping, friction, rotor inertia | The SO-101 MuJoCo model, which uses the same servo. **Not measured on Talos** |

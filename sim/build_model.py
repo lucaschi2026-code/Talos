@@ -1,7 +1,7 @@
 """Build the MuJoCo model of the Talos arm from the CAD in ../cad.
 
 Geometry comes from cad/talos_arm_zero.step, joint dimensions from cad/talos_arm.py
-and the mass model from calcs/design_check.py, so re-running this after a CAD change
+and the mass model from calcs/python/design_check.py, so re-running this after a CAD change
 updates the simulation.
 
     python sim/build_model.py              # writes sim/model/
@@ -41,7 +41,7 @@ OUT = HERE / "model"
 STEP_ZERO = ROOT / "cad" / "talos_arm_zero.step"
 
 # Joint limits in degrees, in the model convention (see cad/talos_arm.py).
-# Shoulder, elbow, wrist flex, gripper: CAD collision sweep, calcs/design_check_results.md section 2.
+# Shoulder, elbow, wrist flex, gripper: CAD collision sweep, calcs/matlab/design_check_results.md section 2.
 # Pan and roll have no hard stop: software cable limits from cad/README.md (Wiring).
 LIMITS_DEG = {"pan": (-110, 110), "shoulder": (-100, 100), "elbow": (-100, 100),
               "wrist_flex": (-100, 95), "wrist_roll": (-150, 150), "gripper": (0, 115)}
@@ -217,7 +217,7 @@ def volume_props(shape):
 # ---------------------------------------------------------------- mass model
 
 def part_mass_g(part, volume, area, calc):
-    """Same rules as collect_parts() in calcs/design_check.py."""
+    """Same rules as collect_parts() in calcs/python/design_check.py."""
     name = part["name"] if part["name"] and not part["name"].isdigit() else part["proto"]
     if name.endswith(("_horns", "_plugs", "_screws")):
         return 0.0                                         # inside the servo + hardware allowance
@@ -241,7 +241,7 @@ def visual_class(part):
         return "servo"
     if name == "bus_servo_board":
         return "pcb"
-    if name.endswith("hub_caps") or name == "moving_jaw":
+    if name == "moving_jaw":
         return "graphite"
     return "shell"
 
@@ -414,7 +414,7 @@ def main():
     args = ap.parse_args()
 
     cad = read_constants(ROOT / "cad" / "talos_arm.py")
-    calc = read_constants(ROOT / "calcs" / "design_check.py")
+    calc = read_constants(ROOT / "calcs" / "python" / "design_check.py")
     table = joint_table(cad)
 
     print(f"reading {STEP_ZERO.name}")

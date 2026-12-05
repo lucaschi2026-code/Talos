@@ -6,7 +6,7 @@
 
 ![5 DOF + gripper](https://img.shields.io/badge/DOF-5%20%2B%20gripper-2f6fdb?style=for-the-badge)
 ![420 mm reach](https://img.shields.io/badge/reach-420%20mm-2f6fdb?style=for-the-badge)
-![522 g moving mass](https://img.shields.io/badge/moving%20mass-522%20g-2f6fdb?style=for-the-badge)
+![518 g moving mass](https://img.shields.io/badge/moving%20mass-518%20g-2f6fdb?style=for-the-badge)
 <br>
 ![Feetech STS3215](https://img.shields.io/badge/servos-Feetech%20STS3215-555?style=flat-square)
 ![SolidWorks](https://img.shields.io/badge/CAD-SolidWorks-555?style=flat-square)
@@ -29,7 +29,7 @@
 | **Links** | 116 mm upper arm · 135 mm forearm · 63 mm wrist · 108 mm gripper |
 | **Joint ranges** | Shoulder and elbow ±100° · wrist flex −100° to +95° · pan ±110° · roll ±150° |
 | **Grip** | 115° jaw opening (67 mm between the tips) · 23 N continuous |
-| **Build** | 9 printed parts in PLA, no supports on the arm links · 748 g total |
+| **Build** | 8 printed parts in PLA, no supports on the arm links · 744 g total |
 
 ## Design decisions
 

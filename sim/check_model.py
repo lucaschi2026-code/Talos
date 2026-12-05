@@ -4,7 +4,7 @@
     python sim/check_model.py --fast     # one block width in the grip table; prints only, keeps the saved results and renders
 
 Part A compares the simulation with numbers it did not get to choose: the "ready" STEP,
-and the tables in calcs/design_check_results.md. A FAIL means the model is wrong.
+and the tables in calcs/matlab/design_check_results.md. A FAIL means the model is wrong.
 Part B runs things the static calcs can't: holding under real servo limits, a fast move,
 self-collision across the workspace, and a pick.
 """
@@ -26,7 +26,7 @@ XML_PICK = HERE / "model" / "talos_pick.xml"
 RENDERS = HERE / "renders"
 
 cad = read_constants(ROOT / "cad" / "talos_arm.py")
-calc = read_constants(ROOT / "calcs" / "design_check.py")
+calc = read_constants(ROOT / "calcs" / "python" / "design_check.py")
 TAU_STALL, LIMIT, G = calc["TAU_STALL"], calc["TAU_STALL"] / 3, calc["G"]
 JOINTS = ["pan", "shoulder", "elbow", "wrist_flex", "wrist_roll", "gripper"]
 STRAIGHT_OUT = np.radians([0, 90, 0, 0, 0, 0])
@@ -35,7 +35,7 @@ FAST = "--fast" in sys.argv   # one block width instead of seven
 
 
 def read_results(path):
-    """Expected values, read from calcs/design_check_results.md so they can't drift from the calcs."""
+    """Expected values, read from calcs/matlab/design_check_results.md so they can't drift from the calcs."""
     text = path.read_text(encoding="utf-8")
     rows = {}
     for line in text.splitlines():
@@ -55,7 +55,7 @@ def read_results(path):
     return mass, torque, limits
 
 
-EXPECT_MASS_G, EXPECT_TORQUE, EXPECT_LIMITS = read_results(ROOT / "calcs" / "design_check_results.md")
+EXPECT_MASS_G, EXPECT_TORQUE, EXPECT_LIMITS = read_results(ROOT / "calcs" / "matlab" / "design_check_results.md")
 
 lines, failures = [], []
 
