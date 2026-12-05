@@ -12,7 +12,7 @@ Parametric CadQuery model of the Talos 5-axis arm plus gripper, exported as a fu
 | `talos_arm_zero.step` | Same assembly with every joint at 0 (arm straight up) |
 | `talos_arm.py` | Generator. All dimensions and poses live at the top |
 | `render.py` | Renders PNG views into `renders/` and checks every part pair for interference |
-| `drawings/TAL-000_drawing-set_rev-A.pdf` | Full technical drawing set, 23 A3 sheets: every feature of every part dimensioned, enough to rebuild each part by hand |
+| `drawings/TAL-000_drawing-set_rev-A.pdf` | Full technical drawing set, 22 A3 sheets: every feature of every part dimensioned, enough to rebuild each part by hand |
 | `drawings/work-sets/` | The same set split in two, one PDF per person: see [Work sets](#work-sets) |
 | `drawings/sheets/`, `drawings/previews/` | One PDF per part (all its sheets), plus a PNG preview of every sheet |
 | `drawings.py` | Generates the drawing set from `talos_arm.py`, so the drawings always match the model |
@@ -28,13 +28,13 @@ Parametric CadQuery model of the Talos 5-axis arm plus gripper, exported as a fu
 
 ## Drawings
 
-[`drawings/TAL-000_drawing-set_rev-A.pdf`](drawings/TAL-000_drawing-set_rev-A.pdf) is the full set, 23 A3 sheets. Each part is also saved on its own in [`drawings/sheets/`](drawings/sheets) as a PDF of all its sheets. Every sheet has a PNG in [`drawings/previews/`](drawings/previews); parts with two sheets have `_sh1` and `_sh2` previews.
+[`drawings/TAL-000_drawing-set_rev-A.pdf`](drawings/TAL-000_drawing-set_rev-A.pdf) is the full set, 22 A3 sheets. Each part is also saved on its own in [`drawings/sheets/`](drawings/sheets) as a PDF of all its sheets. Every sheet has a PNG in [`drawings/previews/`](drawings/previews); parts with two sheets have `_sh1` and `_sh2` previews.
 
 **Numbering:**
 - **TAL-0xx:** assembly and reference sheets.
 - **TAL-1xx:** printed parts, numbered in build order from the base to the gripper.
 - **File names:** `<part no>_<name>_rev-<rev>`, for example `TAL-103_upper-arm_rev-A.pdf`.
-- **Sheets:** the title block gives the sheet's place in the full set ("11 of 23"), and the part name says which of the part's own sheets it is ("part sheet 2 of 2").
+- **Sheets:** the title block gives the sheet's place in the full set ("11 of 22"), and the part name says which of the part's own sheets it is ("part sheet 2 of 2").
 - **Revisions:** the title block carries the revision letter. Bump `REV` in `drawings.py` when a released drawing changes.
 
 | Part no. | Part | Sheets | Contents |
@@ -49,7 +49,6 @@ Parametric CadQuery model of the Talos 5-axis arm plus gripper, exported as a fu
 | TAL-105 | Wrist | 2 | 2: section A-A and the left view |
 | TAL-106 | Gripper body | 2 | With the fixed jaw. 2: the left view and section A-A |
 | TAL-107 | Moving jaw | 1 | |
-| TAL-108 | Hub cap | 1 | ×3, over the output-horn screws. Front view and section A-A |
 | TAL-110 | Idler plate | 1 | ×2, one on each arm link. Front and top views |
 | TAL-111 | Servo fit gauge | 1 | Print it first: six windows, 0.2 to 0.7 mm clearance, with a table of their sizes for calipers |
 | TAL-112 | Pocket test coupon | 1 | The elbow servo end of TAL-103, printed on its own to test the servo in a real pocket |
@@ -61,13 +60,13 @@ The parts are split into two sets so two people can model them at the same time.
 
 | Set | File | Parts | Steps |
 | --- | --- | --- | --- |
-| A | [`TAL-SET-A_base-to-upper-arm_rev-A.pdf`](drawings/work-sets/TAL-SET-A_base-to-upper-arm_rev-A.pdf) | TAL-101 base, TAL-102 shoulder, TAL-103 upper arm, TAL-108 hub cap, TAL-111 fit gauge, TAL-112 pocket test coupon | 49 |
+| A | [`TAL-SET-A_base-to-upper-arm_rev-A.pdf`](drawings/work-sets/TAL-SET-A_base-to-upper-arm_rev-A.pdf) | TAL-101 base, TAL-102 shoulder, TAL-103 upper arm, TAL-111 fit gauge, TAL-112 pocket test coupon | 47 |
 | B | [`TAL-SET-B_forearm-to-gripper_rev-A.pdf`](drawings/work-sets/TAL-SET-B_forearm-to-gripper_rev-A.pdf) | TAL-104 forearm, TAL-105 wrist, TAL-106 gripper body, TAL-107 moving jaw, TAL-110 idler plate, TAL-113 clevis test coupon | 54 |
 
 - **Shared sheets:** both sets start with TAL-000, TAL-001 and TAL-002. Each person models servo pocket P and the common features from those, so both sides of every joint use the same geometry.
 - **Where the sets meet:** only at the elbow. The upper arm's end shell (set A) holds the elbow servo, and the forearm's clevis (set B) clamps its horns. Both are defined on TAL-001 and TAL-002, so check them against each other before printing. The idler plate (TAL-110, set B) also screws onto the upper arm (set A): its pocket and screw holes are on TAL-103.
 - **Similar parts:** the upper arm and the forearm are built the same way, with the same feature list and different numbers, so the two of you can cross-check each other's work on them.
-- **Tags:** every sheet's title block carries a tag saying which set it belongs to. Sheet numbers ("6 of 23") follow the full set in every file, so a sheet is identical wherever it appears.
+- **Tags:** every sheet's title block carries a tag saying which set it belongs to. Sheet numbers ("6 of 22") follow the full set in every file, so a sheet is identical wherever it appears.
 - **Changing the split:** edit `WORK_SETS` in `drawings.py` and regenerate.
 
 Every feature is dimensioned on a view; nothing has to be read out of the text. The sheets use:
@@ -91,7 +90,7 @@ python drawings.py
 
 The STEP keeps the kinematic tree as nested sub-assemblies (`shoulder_link` → `upper_arm_link` → `forearm_link` → `wrist_link` → `gripper_link`), so each link can be suppressed or re-mated in SolidWorks. Parts carry colours:
 - off-white for printed structure
-- graphite grey for the hub caps and the moving jaw
+- graphite grey for the moving jaw
 - black for the servo bodies and aluminium for their horns
 - cream for the bus plugs
 - steel for the screws
@@ -231,7 +230,6 @@ Like SO-101, each servo slots into its printed part and screws in from outside, 
 5. **Push the servo in** along its entry path (table below) and fit its M2 case screws.
 6. **Refit both horns** through the R10.8 openings in the shell walls: the output horn on its spline with its centre screw, the passive horn on its boss with its centre screw.
 7. **Fit the next link:** 4× M3 × 6 into the output horn, then 4× M3 × 6 through the idler plate into the passive horn (and, on the arm links, the idler plate's 2× M3 × 10 into the beam). The arm links go onto the output horn from the +Y side and the idler plate closes the −Y side. The wrist's clevis is one piece: spring its plates over the two horns.
-8. **Hub caps last:** glue or tape them over the output-side screw heads.
 
 ### Build order
 
@@ -279,17 +277,14 @@ All holes and counterbores are in the parts, and the screws are modelled in the 
 
 That is 36 M3 × 6, 4 M3 × 10, 24 M2 × 6 (or × 5) and 4 M2.5 × 6. `case_screw_length()` in `talos_arm.py` checks every seat: an M2 × 5 must reach at least 2.4 mm into the case, and an M2 × 6 no more than 3.8.
 
-The hub caps sit on the output-side clevis plates over the screw heads. Each has a 1.8 mm recess, which clears the M3 button heads (1.65 mm). The recess is 0.55 mm bigger than the ring of heads all round, so the caps don't grip anything: fix them with a drop of glue or double-sided tape. The idler side has no cap: one wide enough for its four screws would hit the parent servo's plugs.
-
 The design language is original rather than a copy of the SO-101 parts. It uses:
 - a 12-sided plinth with a fluted column
 - faceted octagonal beams that narrow at the waist, with a raised spine and twin tapering hex windows
 - matching hex windows on the wrist and gripper that show the servo inside
 - arc windows in the turntable
-- separate graphite hub caps
 - slim 20 mm serrated jaws, centred on the wrist roll axis
 
-The geometry is lightweighted where mass costs the most torque, in the gripper, wrist and forearm. The moving arm is 522 g, 70 % of it servos. See [`../calcs/README.md`](../calcs/README.md) for the numbers.
+The geometry is lightweighted where mass costs the most torque, in the gripper, wrist and forearm. The moving arm is 518 g, 70 % of it servos. See [`../calcs/README.md`](../calcs/README.md) for the numbers.
 
 ## Printing
 
@@ -312,7 +307,6 @@ Each part's orientation was chosen by measuring its overhang in all six orientat
 | TAL-105 Wrist | Upside down, flat top face down | 1231 mm² | Support only under the idler plate's neck (5 mm up); the cradle floor and plug bay roof bridge |
 | TAL-106 Gripper body | Standing on the roll-horn disc | 1027 mm² | No support (one 32 mm bridge at the front of the servo opening); use a brim, the part is 108 tall |
 | TAL-107 Moving jaw | Horn plate down | 882 mm² | Support under the finger |
-| TAL-108 Hub cap ×3 | Outer face down | 437 mm² | No support |
 | TAL-110 Idler plate ×2 | Outer face down | 683 mm² | No support. The screw heads sit on the outer face, so the bed face is one solid layer with plain holes |
 | TAL-111 Servo fit gauge | Flat | 5350 mm² | No support. Print it first, with the same settings as the arm |
 | TAL-112 Pocket test coupon | Flat underside down, as TAL-103 | 332 mm² | No support (the servo-opening roof bridges) |

@@ -3,8 +3,7 @@
 Servo layout follows the SO-ARM100 / SO-101 pattern: six Feetech STS3215 bus
 servos, each sitting in a printed shell, with the next link clamped to the
 output horn on one side and the passive idler horn on the other. The printed
-geometry is original: faceted octagonal beams, a fluted column base and
-separate hub caps.
+geometry is original: faceted octagonal beams and a fluted column base.
 
 Printing: the upper arm and forearm stand on a flat underside (Z_BED) and print
 without support; their idler-side clevis plates are a separate part screwed
@@ -64,7 +63,7 @@ POSES = {
 }
 
 C_SHELL = cq.Color(0.88, 0.88, 0.86)     # off-white printed structure
-C_GRAPHITE = cq.Color(0.33, 0.34, 0.37)  # hub caps, moving jaw
+C_GRAPHITE = cq.Color(0.33, 0.34, 0.37)  # moving jaw
 C_SERVO = cq.Color(0.08, 0.08, 0.09)
 C_HORN = cq.Color(0.78, 0.79, 0.80)
 C_PLUG = cq.Color(0.80, 0.78, 0.72)
@@ -603,16 +602,6 @@ def idler_tab_screws():
     return [screw(3, 10, (x, -CLV_OUT, z), "+y") for x, z in IDLER_TAB_SCREWS]
 
 
-def hub_cap(large=True):
-    """One snap-on cap in its own frame: inner face on y = 0, outer face at y = 3.4.
-
-    The outer face is plain, so it prints face down on one solid first layer.
-    """
-    r, recess = (12.5, 10.4) if large else (10.2, 3.4)
-    return (cyl_y(r, 0, 3.4).faces(">Y").edges().chamfer(0.8)
-            .cut(cyl_y(recess, -0.1, 1.8)))                        # recess over the screw heads
-
-
 # Fit gauge (TAL-111): a ladder of windows, the case grown by each clearance and the rib, spline, bump
 # and boss notches by PASS_C - FIT_C more, as in the pockets. The pockets use FIT_C (0.3).
 GAUGE_LADDER = (0.2, 0.3, 0.4, 0.5, 0.6, 0.7)  # 0.1 can never pass: the real bump flares 0.25 at its base
@@ -688,12 +677,6 @@ def test_coupon(part_no):
     x0, x1 = COUPON_CUT[part_no]
     link = arm_link(L1)[0] if part_no == "TAL-112" else arm_link(L2, **FOREARM)[0]
     return link.intersect(box(x0, x1, -40, 40, -40, 40))
-
-
-def hub_caps():
-    """Cap over the output-horn screws. The idler side has none: a cap wide enough for the
-    passive-horn screws would hit the parent servo's plugs."""
-    return hub_cap(True).translate((0, CLV_OUT, 0))
 
 
 def ruled_loft(stations):
@@ -900,7 +883,6 @@ PRINT_SETUP = {
     "TAL-106": ("-X", "standing on the roll-horn disc; no support (one 32 mm bridge at the front of the "
                       "servo opening); use a brim, the part is 108 tall"),
     "TAL-107": ("+Y", "horn plate down; support under the finger"),
-    "TAL-108": ("+Y", "outer face down; no support"),
     "TAL-110": ("-Y", "outer face down; no support"),
     "TAL-111": ("-Z", "flat; no support. Print it first, with the same settings as the arm"),
     "TAL-112": ("-Z", "flat underside down, as TAL-103; no support (the servo-opening roof bridges)"),
@@ -919,7 +901,7 @@ def printed_parts():
     return {"TAL-101": ("base", 1, base["base"]), "TAL-102": ("shoulder", 1, shoulder["shoulder"]),
             "TAL-103": ("upper-arm", 1, upper), "TAL-104": ("forearm", 1, fore),
             "TAL-105": ("wrist", 1, wrist["wrist"]), "TAL-106": ("gripper-body", 1, grip["gripper"]),
-            "TAL-107": ("moving-jaw", 1, moving_jaw()), "TAL-108": ("hub-cap", 3, hub_cap(True)),
+            "TAL-107": ("moving-jaw", 1, moving_jaw()),
             "TAL-110": ("idler-plate", 2, idler), "TAL-111": ("servo-fit-gauge", 1, fit_gauge()[0]),
             "TAL-112": ("pocket-test-coupon", 1, test_coupon("TAL-112")),
             "TAL-113": ("clevis-test-coupon", 1, test_coupon("TAL-113"))}
@@ -982,7 +964,6 @@ def build(pose):
     fore, s4, fore_screws, fore_idler = arm_link(L2, **FOREARM)
     wrist, s5 = wrist_parts()
     grip, s6 = gripper_parts()
-    caps = hub_caps()
 
     a_base = cq.Assembly(name="talos_arm")
     a_sh = cq.Assembly(name="shoulder_link", loc=J1)
@@ -1002,18 +983,15 @@ def build(pose):
 
     a_ua.add(upper, name="upper_arm", color=C_SHELL)
     a_ua.add(upper_idler, name="upper_arm_idler_plate", color=C_SHELL)
-    a_ua.add(caps, name="shoulder_hub_caps", color=C_GRAPHITE)
     a_ua.add(upper_screws, name="upper_arm_screws", color=C_STEEL)
     add_servo(a_ua, "servo3_elbow", s3, 2, a_fa)
 
     a_fa.add(fore, name="forearm", color=C_SHELL)
     a_fa.add(fore_idler, name="forearm_idler_plate", color=C_SHELL)
-    a_fa.add(caps, name="elbow_hub_caps", color=C_GRAPHITE)
     a_fa.add(fore_screws, name="forearm_screws", color=C_STEEL)
     add_servo(a_fa, "servo4_wrist_flex", s4, 3, a_wr)
 
     a_wr.add(wrist["wrist"], name="wrist", color=C_SHELL)
-    a_wr.add(caps, name="wrist_hub_caps", color=C_GRAPHITE)
     a_wr.add(wrist["screws"], name="wrist_screws", color=C_STEEL)
     add_servo(a_wr, "servo5_wrist_roll", s5, 4, a_gr)
 

@@ -352,13 +352,6 @@ def jaw_probes():
     return pr + horn_pattern((0, y, 0), "y", "horn screw")
 
 
-def cap_probes():
-    return [ray("cap R12.5", (30, 2, 0), (-1, 0, 0), 30 - 12.5),
-            span("cap thickness 3.4", (11.5, 1.7, 0), (0, 1, 0), 3.4),
-            hole("recess R10.4 over the screw heads", (0, 0.9, 0), (0, 1, 0), 10.4),
-            ray("recess depth 1.8", (0, -5, 0), (0, 1, 0), 6.8)]
-
-
 def gauge_probes():
     layout, _ = ta.gauge_layout()
     h, z, dp = ta.GAUGE_H, ta.GAUGE_H / 2, ta.PASS_C - ta.FIT_C
@@ -391,7 +384,7 @@ def probes():
     upper, fore = link_probes(ta.L1, 30.8, 34.0, 25.0), link_probes(ta.L2, f["h1"], f["w_mid"], f["h_mid"])
     return {"TAL-101": base_probes(), "TAL-102": shoulder_probes(), "TAL-103": upper, "TAL-104": fore,
             "TAL-105": wrist_probes(), "TAL-106": gripper_probes(), "TAL-107": jaw_probes(),
-            "TAL-108": cap_probes(), "TAL-110": idler_probes(), "TAL-111": gauge_probes(),
+            "TAL-110": idler_probes(), "TAL-111": gauge_probes(),
             "TAL-112": coupon_probes("TAL-112", upper), "TAL-113": coupon_probes("TAL-113", fore)}
 
 

@@ -19,7 +19,7 @@ import talos_arm as ta
 
 # the part builders are pure: build each once
 for fn in ("base_parts", "shoulder_parts", "arm_link", "wrist_parts", "gripper_parts", "moving_jaw",
-           "hub_caps", "sts3215"):
+           "sts3215"):
     setattr(ta, fn, functools.lru_cache(maxsize=None)(getattr(ta, fn)))
 
 # name, index into the pose tuple, other joints held off zero {index: degrees}, step, furthest angle

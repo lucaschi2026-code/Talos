@@ -123,8 +123,8 @@ CHAIN = (0, (6, 1.5, 1, 1.5))               # centre / cutting-plane line patter
 # (A 49, B 54). The sets only meet at the elbow (upper arm shell -> forearm clevis), and
 # both sides of it are defined on the shared sheets (servo pocket P, clevis).
 WORK_SETS = {
-    "A": ("base-to-upper-arm", "base, shoulder, upper arm, hub caps, fit gauge, pocket test coupon",
-          ["TAL-101", "TAL-102", "TAL-103", "TAL-108", "TAL-111", "TAL-112"]),
+    "A": ("base-to-upper-arm", "base, shoulder, upper arm, fit gauge, pocket test coupon",
+          ["TAL-101", "TAL-102", "TAL-103", "TAL-111", "TAL-112"]),
     "B": ("forearm-to-gripper", "forearm, wrist, gripper, moving jaw, idler plates, clevis test coupon",
           ["TAL-104", "TAL-105", "TAL-106", "TAL-107", "TAL-110", "TAL-113"]),
 }
@@ -815,7 +815,7 @@ def sheet_assembly():
     printed = [("TAL-101", "Base", 1), ("TAL-102", "Shoulder (turntable + cradle)", 1),
                ("TAL-103", "Upper arm", 1), ("TAL-104", "Forearm", 1), ("TAL-105", "Wrist", 1),
                ("TAL-106", "Gripper body", 1), ("TAL-107", "Moving jaw", 1),
-               ("TAL-108", "Hub cap", 3), ("TAL-110", "Idler plate", 2),
+               ("TAL-110", "Idler plate", 2),
                ("TAL-111", "Servo fit gauge (print first)", 1),
                ("TAL-112", "Pocket test coupon (print second)", 1),
                ("TAL-113", "Clevis test coupon (print second)", 1)]
@@ -856,38 +856,6 @@ def print_note(part_no):
     return f"Print: {ta.PRINT_SETUP[part_no][1]}."
 
 
-def sheet_cap(large=True):
-    cap = as_shape(ta.hub_cap(large))
-    r, recess = (12.5, 10.4) if large else (10.2, 3.4)
-    name, no, slug, side = (("Hub cap", "TAL-108", "hub-cap", "output side, covers 4 horn screws")
-                            if large else
-                            ("Hub cap, small", "TAL-109", "hub-cap-small", "idler side, covers 1 centre screw"))
-    s = Sheet(name, no, slug=slug, qty="3", frame="origin centre of the inner face, +Y outward")
-    sc = s.add_view("front", cap, "front", (14, 14, 150, 150), label="FRONT (INNER FACE)",
-                    margins=(8, 16, 8, 8))
-    s.scale_label = SCALE_NAME[sc]
-    s.center("front", (0, 0, 0), r)
-    s.section("A", cap, (0, 0, 0), (0, 0, -1), (1, 0, 0), (14, 150, 272, 283), letter="A",
-              parent="front", ends=((-r, 0, 0), (r, 0, 0)), margins=(30, 36, 30, 34))
-    s.dim("A", (-r, 0, 0), (r, 0, 0), "h", "below", 2, prefix=DIA)
-    s.dim("A", (-recess, 0, 0), (recess, 0, 0), "h", "below", 1, prefix=DIA)
-    s.dim("A", (-recess, 0, 0), (-recess, 1.8, 0), "v", "left", 1)
-    s.dim("A", (r - 0.8, 0, 0), (r - 0.8, 3.4, 0), "v", "right", 2)
-    s.callout("A", (r - 0.4, 3.0, 0), "0.8 × 45°", 26, 24)
-    s.iso(cap, (160, 14, 268, 150), max_scale=4)
-    feats = [
-        f"* {name.upper()} ({side}):",
-        f"Disc {DIA}{fmt(2 * r)}, 3.4 thick (y 0 to 3.4); chamfer 0.8 × 45° on the outer edge of the outer face.",
-        f"Recess {DIA}{fmt(2 * recess)}, 1.8 deep from the inner face (clears M3 button heads, 1.65 high).",
-    ]
-    s.features("FEATURES (in order)", feats)
-    s.notes(GENERAL + ["Glue or tape onto the output-side clevis plate over the four horn screws (the recess is 0.55 clear "
-                       "of the screw heads all round, so it does not grip them).",
-                       print_note(no)])
-    s.mass = printed_mass(cap)
-    return s
-
-
 def sheet_idler():
     idl = as_shape(ta.idler_plate(tab=True))
     s = Sheet("Idler plate", "TAL-110", slug="idler-plate", qty="2",
@@ -926,7 +894,7 @@ def sheet_idler():
         "One on each arm link (TAL-103, TAL-104), in the pocket on the link's -Y side: 2X M3 × 10 into the "
         f"link, 4X M3 × {ta.PASSIVE_SCREW} into the servo's passive horn, which turns on the idler boss (the "
         f"tip stops {fmt(ta.PASSIVE_FACE - ta.CLV_OUT + ta.PASSIVE_SCREW)} into the horn, short of the servo "
-        "case). No hub cap on this side: one wide enough for the screws would hit the parent servo's plugs.",
+        "case).",
         print_note("TAL-110"),
     ])
     s.mass = printed_mass(idl)
@@ -1793,7 +1761,7 @@ SHEETS = [("TAL-000", sheet_assembly), ("TAL-001", sheet_servo), ("TAL-002", she
           ("TAL-101", sheet_base), ("TAL-102", sheet_shoulder),
           ("TAL-103", lambda: sheet_arm(True)), ("TAL-104", lambda: sheet_arm(False)),
           ("TAL-105", sheet_wrist), ("TAL-106", sheet_gripper), ("TAL-107", sheet_jaw),
-          ("TAL-108", lambda: sheet_cap(True)), ("TAL-110", sheet_idler), ("TAL-111", sheet_gauge),
+          ("TAL-110", sheet_idler), ("TAL-111", sheet_gauge),
           ("TAL-112", lambda: sheet_coupon("TAL-112")), ("TAL-113", lambda: sheet_coupon("TAL-113"))]
 
 
