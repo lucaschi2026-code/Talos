@@ -157,7 +157,7 @@ The six servos are daisy-chained on one bus from the board in the base. Each STS
 
 | Hop | Cable | Route |
 | --- | --- | --- |
-| Board → pan servo | 21 cm | The board sits on a deck behind the column, on four standoffs for M2.5 screws (37 × 28 mm pattern, same Waveshare bus servo adapter as SO-101). A 12 × 9.7 mm tunnel runs from the deck into the pan servo's plug bay under the servo. |
+| Board → pan servo | 21 cm | The board sits on a deck behind the column, on four standoffs for M2 screws (37 × 28 mm pattern, same Waveshare bus servo adapter as SO-101). A 12 × 9.7 mm tunnel runs from the deck into the pan servo's plug bay under the servo. |
 | Pan → shoulder | **35 cm** | Back out through the same tunnel, up the back of the column through the clip there, then a service loop to a clip on the shoulder cradle's back face, and on to the shoulder servo's plugs on the cradle's −Y side. The loop sets the pan range: keep it to about ±110° in software, like SO-101. |
 | Shoulder → elbow | 21 cm | Across the shoulder joint on the −Y side, outside the slim idler plate, through the clip on the upper arm's waist, and into the plug window in the elbow shell. |
 | Elbow → wrist flex | 21 cm | Same pattern along the forearm. |
@@ -266,16 +266,16 @@ All holes and counterbores are in the parts, and the screws are modelled in the 
 | --- | --- | --- | --- |
 | Output horns: turntable, upper arm, forearm, wrist, gripper, moving jaw | M3 × 6 button head | 24 | 4 per horn on a 14 mm circle (9.9 mm square), plus a Ø7 centre hole for the horn's own centre screw. The turntable's go in from inside the cradle and the gripper's from inside the housing, both counterbored (see [Build order](#build-order)). 1.8 mm of thread in the horn |
 | Passive horns: upper arm, forearm, wrist | M3 × 6 button head | 12 | 4 per horn through the idler plate, heads on its outer face. 1.65 mm of thread in the horn (2.2 mm thick at its holes); the tip stops 1.9 mm short of the servo case. The plate's Ø19 pad bears on the horn, and its Ø7 centre hole clears the idler boss |
-| Idler plates to the arm links | M3 × 10 button head | 4 | 2 per plate, into Ø2.5 pilots 8 deep in the beam |
+| Idler plates to the arm links | M3 × 6 button head | 4 | 2 per plate, through the 3.5 mm plate into Ø2.5 pilots in the beam: 2.5 mm of thread |
 | Servo cases: elbow, wrist flex, jaw, top face | M2 × 6 or × 5 self-tapping | 6 | 2 per servo. They seat 1.0 mm over the rib's channel, so the heads stand 0.6 mm proud of the shell (out of reach of the next link) |
 | Servo cases: elbow, wrist flex, jaw, bottom face | M2 × 6 or × 5 self-tapping | 6 | 2 per servo. The heads sit on Ø5.2 pads standing 0.5 mm off the shell, out of reach of the next link |
 | Servo case: shoulder | M2 × 6 or × 5 self-tapping | 4 | Through counterbores in the cradle cheeks |
 | Servo case: pan | M2 × 6 or × 5 self-tapping | 4 | From under the base, through Ø4.2 tunnels 24.4 deep: two at the far end of the servo and two beside the shaft. Use a driver with a shaft under 4 mm |
 | Servo case: wrist roll | M2 × 6 or × 5 self-tapping | 4 | Through the cradle back wall and the bridge lug, from the clevis side: two at the far end of the servo and two beside the shaft, so it can't rock |
-| Bus board | M2.5 × 6 self-tapping | 4 | Through the board's Ø2.5 holes into Ø2.1 pilots in the standoffs |
+| Bus board | M2 × 6 self-tapping | 4 | Through the board's Ø2.5 holes into Ø2.1 pilots in the standoffs. Spares from the servo kits: M2.5 was too tight in the printed pilots |
 | Base to table | M4, user's choice | 4 | Counterbored holes in the plinth; the arm tips over unless these (or a clamp) are used |
 
-That is 36 M3 × 6, 4 M3 × 10, 24 M2 × 6 (or × 5) and 4 M2.5 × 6. `case_screw_length()` in `talos_arm.py` checks every seat: an M2 × 5 must reach at least 2.4 mm into the case, and an M2 × 6 no more than 3.8.
+That is 40 M3 × 6 and 28 M2 × 6, of which the 24 in the servo cases can be M2 × 5. `case_screw_length()` in `talos_arm.py` checks every seat: an M2 × 5 must reach at least 2.4 mm into the case, and an M2 × 6 no more than 3.8.
 
 The design language is original rather than a copy of the SO-101 parts. It uses:
 - a 12-sided plinth with a fluted column

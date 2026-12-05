@@ -158,7 +158,7 @@ def base_probes():
           ray("plinth top at 10", (0, -60, 30), (0, 0, -1), 20),
           ray("flat underside at 0", (0, -60, -20), (0, 0, 1), 20),
           ray("board standoff top", (-57.5 + 2.2, 18.5, 40), (0, 0, -1), 40 - ta.BOARD["z"]),
-          hole("board standoff M2.5 pilot", (-57.5, 18.5, 12), (0, 0, 1), 1.05)]
+          hole("board standoff M2 pilot", (-57.5, 18.5, 12), (0, 0, 1), 1.05)]
     for k in range(4):
         a = math.radians(45 + 90 * k)
         x, y = 54 * math.cos(a), 54 * math.sin(a)

@@ -352,7 +352,6 @@ def servo_entry(direction="+y", c=FIT_C, p=PASS_C, depth=60.0):
 # ---------------------------------------------------------------- fasteners
 
 SCREW = {3: dict(shank=1.2, head_r=2.85, head_h=1.65, clear=1.7, cbore=3.25),   # clear: 3.4 for FDM
-         2.5: dict(shank=0.95, head_r=2.35, head_h=1.38, clear=1.4, cbore=2.7),
          2: dict(shank=0.7, head_r=1.75, head_h=1.04, clear=1.2, cbore=2.1)}
 
 
@@ -448,7 +447,7 @@ def base_parts():
     tower = cyl_z(40, 10, top).faces(">Z").edges().chamfer(1.5)
     body = plinth.union(collar).union(tower)
     for x, y in BOARD["holes"]:  # standoffs for the bus servo board
-        body = body.union(cyl_z(3.2, 9, BOARD["z"], x, y)).cut(cyl_z(1.05, 8, BOARD["z"] + 1, x, y))  # M2.5 pilot
+        body = body.union(cyl_z(3.2, 9, BOARD["z"], x, y)).cut(cyl_z(1.05, 8, BOARD["z"] + 1, x, y))  # pilot: M2 x 6 (M2.5 was too tight)
     for k in range(18):  # column fluting
         a = math.radians(10 + 20 * k)
         x, y = 41.4 * math.cos(a), 41.4 * math.sin(a)
@@ -481,7 +480,7 @@ def base_parts():
         pcb = pcb.cut(cyl_z(1.25, BOARD["z"] - 1, BOARD["z"] + 3, x, y))
     parts = cq.Workplane("XY").add(cq.Compound.makeCompound([
         moved(screws, servo_loc).val(),
-        *[screw(2.5, 6, (x, y, BOARD["z"] + 1.6), "-z").val() for x, y in BOARD["holes"]]]))
+        *[screw(2, 6, (x, y, BOARD["z"] + 1.6), "-z").val() for x, y in BOARD["holes"]]]))
     return dict(base=body, pcb=pcb, screws=parts), servo_loc
 
 
@@ -557,7 +556,7 @@ def idler_neck(reach=30.0, half_h=15.0, grow=0.0):
             (reach + g, half_h + g), (0.6 * reach, 8.5 + g), (6, 8.5 + g), (0, IDLER_HUB_R + g)]
 
 
-# arm-link idler plates screw into a pocket on the beam's -Y side: (x, z) of the two M3 x 10
+# arm-link idler plates screw into a pocket on the beam's -Y side: (x, z) of the two M3 x 6
 IDLER_TAB_SCREWS = ((26.0, 7.0), (26.0, -7.0))
 
 
@@ -598,8 +597,8 @@ def clevis_screws():
 
 
 def idler_tab_screws():
-    """Two M3 x 10 through the separate idler plate into the beam."""
-    return [screw(3, 10, (x, -CLV_OUT, z), "+y") for x, z in IDLER_TAB_SCREWS]
+    """Two M3 x 6 through the separate idler plate (3.5 mm) into the beam: 2.5 mm of thread."""
+    return [screw(3, 6, (x, -CLV_OUT, z), "+y") for x, z in IDLER_TAB_SCREWS]
 
 
 # Fit gauge (TAL-111): a ladder of windows, the case grown by each clearance and the rib, spline, bump

@@ -821,10 +821,9 @@ def sheet_assembly():
                ("TAL-113", "Clevis test coupon (print second)", 1)]
     bought = [
         ["Feetech STS3215 servo (12 V: C018 / C047)", "6"], ["Waveshare Bus Servo Adapter (A)", "1"],
-        ["M3 x 6 button head (output and passive horns)", "36"],
-        ["M3 x 10 button head (idler plates)", "4"],
+        ["M3 x 6 button head (output and passive horns, idler plates)", "40"],
         ["M2 x 6 (or x 5) self-tapping (servo cases)", "24"],
-        ["M2.5 x 6 self-tapping (board)", "4"], ["M4 bolts to the table (user's)", "4"],
+        ["M2 x 6 self-tapping (board)", "4"], ["M4 bolts to the table (user's)", "4"],
         ["3-pin bus servo cable, 21 cm (come with the servos)", "4"],
         ["3-pin bus servo cable, 35 cm (pan to shoulder)", "1"],
         ["3-pin bus servo cable, 30 cm (wrist roll to jaw)", "1"],
@@ -1293,7 +1292,7 @@ def sheet_base():
     s1.callout("top", (a45[0] + 3.1, a45[1] + 3.1, 10),
                f"4X {DIA}4.4 THRU\n{CBORE}{DIA}8.4 {DEPTH}3.5\nON R54 AT 45°", 34, 16)
     s1.angle("top", (0, 0, 0), (70, 0, 0), (a45[0] * 1.3, a45[1] * 1.3, 0), 30)
-    s1.callout("top", (-57.5 + 2.3, 18.5 + 2.3, 15), f"4X {DIA}6.4 BOSS, TOP Z 15\nPILOT {DIA}2.1 {DEPTH}7 (M2.5)",
+    s1.callout("top", (-57.5 + 2.3, 18.5 + 2.3, 15), f"4X {DIA}6.4 BOSS, TOP Z 15\nPILOT {DIA}2.1 {DEPTH}7 (M2 X 6)",
                -10, 62)
     s1.callout("top", (HXB + 0.85, -HY - 0.85, 27),
                f"4X {DIA}2.4 THRU FLOOR\nAT X {fmt(HXB)}, {fmt(HXS)}\n{CBORE}{DIA}4.2 FROM BOTTOM {DEPTH}{fmt(seat_z)}",
