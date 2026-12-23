@@ -1,0 +1,104 @@
+{
+  "about": "aim_test.py: the arm was sent over camera_mm, and had to be moved by nudged_mm to be exactly above it. x forward, y left. joints_say_mm: where the joints' own readings put the fingertips",
+  "tries": [
+    {
+      "time": "2026-12-22T21:28:48",
+      "camera_mm": [
+        207.9,
+        11.4
+      ],
+      "nudged_mm": [
+        7.6,
+        -7.3
+      ],
+      "height_mm": 60.0,
+      "joints_say_mm": [
+        213.3,
+        4.6,
+        54.5
+      ],
+      "joints_deg": [
+        1.23,
+        31.64,
+        51.68,
+        90.44,
+        80.68,
+        0.18
+      ],
+      "goal_deg": [
+        1.08,
+        30.2,
+        51.67,
+        90.13,
+        80.62,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-22T21:31:14",
+      "camera_mm": [
+        199.8,
+        -117.9
+      ],
+      "nudged_mm": [
+        -3.6,
+        -16.4
+      ],
+      "height_mm": 62.0,
+      "joints_say_mm": [
+        195.0,
+        -134.2,
+        57.7
+      ],
+      "joints_deg": [
+        -34.54,
+        38.41,
+        41.04,
+        89.65,
+        55.46,
+        0.18
+      ],
+      "goal_deg": [
+        -34.41,
+        37.38,
+        41.03,
+        89.59,
+        55.59,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-22T21:31:58",
+      "camera_mm": [
+        180.8,
+        120.9
+      ],
+      "nudged_mm": [
+        7.0,
+        0.7
+      ],
+      "height_mm": 62.0,
+      "joints_say_mm": [
+        186.4,
+        120.8,
+        58.9
+      ],
+      "joints_deg": [
+        32.96,
+        34.01,
+        46.58,
+        91.23,
+        -63.02,
+        0.18
+      ],
+      "goal_deg": [
+        32.91,
+        33.73,
+        45.83,
+        91.44,
+        -63.2,
+        0.0
+      ]
+    }
+  ]
+}

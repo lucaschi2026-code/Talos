@@ -1,0 +1,179 @@
+"""Where the joints must go to put the fingertips over a spot, and a clear way to get there.
+
+Works in the arm's frame like the rest of cv/: mm, x forward, y left, z up from the table. The arm's
+shapes come from the sim model, with two things added that it mustn't touch: a box over the creeper
+and one round the phone and its stand. Never talks to the arm.
+
+The gripper points as straight down as it can. The wrist flex stops at 93 deg, so more than about
+50 mm up, or far out, it has to lean outwards a little; `over` uses the least lean that works.
+"""
+
+import sys
+from itertools import permutations
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "control"))
+from joints import NAMES, SIM_MODEL  # noqa: E402
+
+PAN, SHOULDER, ELBOW, FLEX, ROLL, JAW = range(6)
+UP = {SHOULDER: np.radians(-50), ELBOW: np.radians(80), FLEX: np.radians(60)}   # gripper level, 300 mm up
+CREEPER_BOX = (50, 26, 45)      # mm: half length, half width, height. It's 85 x 35 x 35, so 7 to 10 mm spare
+PHONE_BOX = (70, 130, 700)      # mm: half x, half y, height
+PHONE_BACK = 70                 # mm: the box's middle is this far beyond the phone, to cover the stand
+SAMPLE = np.radians(1.5)        # a path is checked every time a joint has moved this far
+INSIDE = np.radians(1)          # stay this far inside the joint limits
+TOUCHING = 1e-4                 # m
+MAX_LEAN = 25                   # deg off straight down
+
+
+def wrap(a):
+    return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+class CantReach(Exception):
+    """The message says why, for the screen."""
+
+
+class Reach:
+    def __init__(self, low=None, high=None, path=SIM_MODEL):
+        """low, high: the real servos' limits in rad, if they're tighter than the sim's."""
+        spec = mujoco.MjSpec.from_file(str(path))
+        for name, (a, b, h) in (("creeper", CREEPER_BOX), ("phone", PHONE_BOX)):
+            body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, h / 2000])
+            body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[a / 1000, b / 1000, h / 2000],
+                          contype=0, conaffinity=9)     # touches the arm (1) and the gripper (8)
+        self.m = spec.compile()
+        self.d = mujoco.MjData(self.m)
+        self.adr = [self.m.joint(n).qposadr[0] for n in NAMES]
+        limits = np.array([self.m.jnt_range[self.m.joint(n).id] for n in NAMES])
+        self.low = np.maximum(limits[:, 0], limits[:, 0] if low is None else low)
+        self.high = np.minimum(limits[:, 1], limits[:, 1] if high is None else high)
+        self._pose(np.zeros(6))
+        self.H = self.d.body("upper_arm_link").xpos[2]
+        self.L1, self.L2 = self.m.body("forearm_link").pos[0], self.m.body("wrist_link").pos[0]
+        self.D = self.m.body("gripper_link").pos[0] + self.m.site("tip").pos[0]
+        a, b = (self._opens(np.array([0, *self._joints(0.17, 0.03, 0.0), roll, 0])) for roll in (0.0, 0.3))
+        self.open0, self.roll_sign = a, np.sign(wrap(b - a))
+
+    # ------------------------------------------------------------------ the arm's shape
+
+    def _pose(self, q):
+        self.d.qpos[self.adr] = q
+        mujoco.mj_kinematics(self.m, self.d)
+
+    def _opens(self, q):
+        """Which way the jaw opens, seen from above: rad from forward towards left."""
+        self._pose(q)
+        z = self.d.body("gripper_link").xmat.reshape(3, 3)[:, 2]
+        return np.arctan2(z[1], z[0])
+
+    def tip(self, q):
+        """(middle of the closed fingertips, mm; which way the jaw opens, rad; lean off straight down, deg)."""
+        opens = self._opens(q)
+        down = -self.d.body("gripper_link").xmat.reshape(3, 3)[2, 0]
+        return self.d.site("tip").xpos * 1000, opens, np.degrees(np.arccos(np.clip(down, -1, 1)))
+
+    def _joints(self, r, z, lean):
+        """Shoulder, elbow, wrist flex with the fingertips at radius r, height z (m), leaning out by `lean` rad."""
+        r, wz = r - self.D * np.sin(lean), z + self.D * np.cos(lean) - self.H
+        c = (r * r + wz * wz - self.L1 ** 2 - self.L2 ** 2) / (2 * self.L1 * self.L2)
+        if abs(c) > 1:
+            return None
+        elbow = np.arccos(c)
+        shoulder = np.arctan2(r, wz) - np.arctan2(self.L2 * np.sin(elbow), self.L1 + self.L2 * np.cos(elbow))
+        return shoulder, elbow, np.pi - lean - shoulder - elbow
+
+    def _aimed(self, want, along, side, lean, jaw):
+        aim = want.copy()
+        for _ in range(4):              # the fingertips may sit a little off the arm's centre line
+            pan, r = np.arctan2(aim[1], aim[0]), np.hypot(*aim[:2])
+            arm = self._joints(r, aim[2], lean)
+            if arm is None:
+                return None
+            roll = self.roll_sign * wrap(along + side - pan - self.open0)
+            q = np.array([pan, *arm, roll, jaw])
+            aim = aim + want - self.tip(q)[0] / 1000
+        return q
+
+    def over(self, xy, height, along, jaw=0.0):
+        """Joint angles with the fingertips `height` mm above the table over xy, closing across `along`."""
+        want, out = np.array([*xy, height]) / 1000, None
+        for lean in np.radians(np.arange(0, MAX_LEAN + 1)):
+            both = [self._aimed(want, along, side, lean, jaw) for side in (np.pi / 2, -np.pi / 2)]
+            if both[0] is None:
+                continue
+            q = min(both, key=lambda q: abs(q[ROLL]))       # either finger may go on either side
+            out = [n for n, v, a, b in zip(NAMES[:JAW], q, self.low, self.high) if not a + INSIDE < v < b - INSIDE]
+            if not out:
+                return q
+        far = np.hypot(*xy)
+        if out is None:
+            raise CantReach(f"Too far away: {far:.0f} mm from the arm's base.")
+        raise CantReach(f"Can't point down there ({far:.0f} mm from the base): past the {out[0].replace('_', ' ')} limit.")
+
+    # ------------------------------------------------------------------ what's in the way
+
+    def place_creeper(self, centre, along):
+        body = self.m.body("creeper").mocapid[0]
+        self.d.mocap_pos[body][:2] = np.asarray(centre) / 1000
+        self.d.mocap_quat[body] = [np.cos(along / 2), 0, 0, np.sin(along / 2)]
+
+    def place_phone(self, camera):
+        x, y = camera[:2]
+        self.d.mocap_pos[self.m.body("phone").mocapid[0]][:2] = (
+            x / 1000, (y + np.copysign(PHONE_BACK, y)) / 1000)
+
+    def touching(self, q):
+        """(how deep things are pushed into each other in m, what they are)."""
+        self.d.qpos[self.adr] = q
+        mujoco.mj_forward(self.m, self.d)
+        depth, what = 0.0, set()
+        for c in self.d.contact[:self.d.ncon]:
+            if c.dist < 0:
+                depth -= c.dist
+                names = [self.m.body(self.m.geom_bodyid[g]).name for g in (c.geom1, c.geom2)]
+                known = [n for n in names if n in ("creeper", "phone")] + ["table" for n in names if n == "world"]
+                what.add(known[0] if known else "arm itself")
+        return depth, what
+
+    def blocked(self, stops):
+        """What the arm would touch moving straight between these poses, or None. It may back out of a touch."""
+        start = self.touching(stops[0])[0]
+        for a, b in zip(stops, stops[1:]):
+            for k in np.linspace(0, 1, max(2, int(np.ceil(np.abs(b - a).max() / SAMPLE)) + 1)):
+                depth, what = self.touching(a + (b - a) * k)
+                if depth > start + TOUCHING:
+                    return " and the ".join(sorted(what))
+        return None
+
+    def route(self, now, goal):
+        """Poses from now to goal: fold up high, turn, then come down. Raises CantReach if every way is blocked."""
+        now, goal = np.asarray(now, float), np.asarray(goal, float)
+        turn = goal.copy()
+        for j, v in UP.items():
+            turn[j] = v
+        why = None
+        for order in [None, *permutations(UP)]:
+            stops, q = [now], now.copy()
+            for j in order or ():
+                q = q.copy()
+                q[j] = UP[j]
+                stops.append(q)
+            up = q.copy()
+            for j, v in UP.items():
+                up[j] = v
+            stops += [up] if order is None else []
+            why = self.blocked(stops)
+            if why is None:
+                break
+        else:
+            raise CantReach(f"Can't lift from here without touching the {why}. Move the arm by hand (T) and try again.")
+        rest = [up, turn, goal]
+        why = self.blocked(rest)
+        if why:
+            raise CantReach(f"The way there would touch the {why}.")
+        return stops + rest[1:]
