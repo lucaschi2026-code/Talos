@@ -1,7 +1,7 @@
 """Where the joints must go to put the fingertips over a spot, and a clear way to get there.
 
 Works in the arm's frame like the rest of cv/: mm, x forward, y left, z up from the table. The arm's
-shapes come from the sim model, with two things added that it mustn't touch: a box over the creeper
+shapes come from the sim model, with two things added that it mustn't touch: a box over the object
 and one round the phone and its stand. Never talks to the arm.
 
 The gripper points as straight down as it can. The wrist flex stops at 93 deg, so more than about
@@ -22,6 +22,7 @@ from joints import NAMES, SIM_MODEL  # noqa: E402
 PAN, SHOULDER, ELBOW, FLEX, ROLL, JAW = range(6)
 UP = {SHOULDER: np.radians(-50), ELBOW: np.radians(80), FLEX: np.radians(60)}   # gripper level, 300 mm up
 CREEPER_BOX = (50, 26, 45)      # mm: half length, half width, height. It's 85 x 35 x 35, so 7 to 10 mm spare
+CUBE_BOX = (20, 20, 28)         # mm: the 25 mm cube with 7 mm spare round it and 3 above
 PHONE_BOX = (70, 130, 700)      # mm: half x, half y, height
 PHONE_BACK = 70                 # mm: the box's middle is this far beyond the phone, to cover the stand
 SAMPLE = np.radians(1.5)        # a path is checked every time a joint has moved this far
@@ -39,10 +40,11 @@ class CantReach(Exception):
 
 
 class Reach:
-    def __init__(self, low=None, high=None, path=SIM_MODEL):
-        """low, high: the real servos' limits in rad, if they're tighter than the sim's."""
+    def __init__(self, low=None, high=None, path=SIM_MODEL, thing="creeper", box=CREEPER_BOX):
+        """low, high: the real servos' limits in rad, if they're tighter than the sim's. thing: what's on the table."""
+        self.thing = thing
         spec = mujoco.MjSpec.from_file(str(path))
-        for name, (a, b, h) in (("creeper", CREEPER_BOX), ("phone", PHONE_BOX)):
+        for name, (a, b, h) in ((thing, box), ("phone", PHONE_BOX)):
             body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, h / 2000])
             body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[a / 1000, b / 1000, h / 2000],
                           contype=0, conaffinity=9)     # touches the arm (1) and the gripper (8)
@@ -110,6 +112,22 @@ class Reach:
             out = [n for n, v, a, b in zip(NAMES[:JAW], q, self.low, self.high) if not a + INSIDE < v < b - INSIDE]
             if not out:
                 return q
+        self._refuse(xy, out)
+
+    def at(self, xy, height, opens, jaw=0.0):
+        """The same, but with the jaw opening towards `opens` (rad), so the fixed finger is on the other side."""
+        want, out = np.array([*xy, height]) / 1000, None
+        for lean in np.radians(np.arange(0, MAX_LEAN + 1)):
+            q = self._aimed(want, opens, 0.0, lean, jaw)
+            if q is None:
+                continue
+            out = [n for n, v, a, b in zip(NAMES[:JAW], q, self.low, self.high) if not a + INSIDE < v < b - INSIDE]
+            if not out:
+                return q
+        self._refuse(xy, out)
+
+    @staticmethod
+    def _refuse(xy, out):
         far = np.hypot(*xy)
         if out is None:
             raise CantReach(f"Too far away: {far:.0f} mm from the arm's base.")
@@ -117,8 +135,8 @@ class Reach:
 
     # ------------------------------------------------------------------ what's in the way
 
-    def place_creeper(self, centre, along):
-        body = self.m.body("creeper").mocapid[0]
+    def place_thing(self, centre, along):
+        body = self.m.body(self.thing).mocapid[0]
         self.d.mocap_pos[body][:2] = np.asarray(centre) / 1000
         self.d.mocap_quat[body] = [np.cos(along / 2), 0, 0, np.sin(along / 2)]
 
@@ -136,7 +154,7 @@ class Reach:
             if c.dist < 0:
                 depth -= c.dist
                 names = [self.m.body(self.m.geom_bodyid[g]).name for g in (c.geom1, c.geom2)]
-                known = [n for n in names if n in ("creeper", "phone")] + ["table" for n in names if n == "world"]
+                known = [n for n in names if n in (self.thing, "phone")] + ["table" for n in names if n == "world"]
                 what.add(known[0] if known else "arm itself")
         return depth, what
 

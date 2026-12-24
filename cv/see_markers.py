@@ -30,7 +30,14 @@ GREEN, RED, YELLOW, WHITE, BLACK = (80, 220, 80), (60, 60, 240), (0, 220, 255), 
 JAW = 30                # mm: how far the line across the grip place is drawn to each side
 
 
+def fitting(img, text, x, scale):
+    """The scale at which the text ends inside the picture: smaller if it has to be, but still readable."""
+    width = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 5)[0][0]
+    return scale * min(1.0, max(0.5, (img.shape[1] - x - 10) / max(width, 1)))
+
+
 def write(img, text, at, colour=WHITE, scale=0.8):
+    scale = fitting(img, text, at[0], scale)
     cv2.putText(img, text, at, cv2.FONT_HERSHEY_SIMPLEX, scale, BLACK, 5, cv2.LINE_AA)
     cv2.putText(img, text, at, cv2.FONT_HERSHEY_SIMPLEX, scale, colour, 2, cv2.LINE_AA)
 
@@ -86,8 +93,8 @@ def screen_room():
     return SHOWN
 
 
-def draw(img, finder, found, table, mouse=None, room=SHOWN, creeper=None):
-    """The whole picture, scaled to fit in `room`, with everything drawn on it."""
+def draw(img, finder, found, table, mouse=None, room=SHOWN, thing=None, name="creeper", mark=draw_creeper):
+    """The whole picture, scaled to fit in `room`, with everything drawn on it. mark draws the thing found."""
     scale = min(1.0, room[0] / img.shape[1], room[1] / img.shape[0])
     out = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else img.copy()
     if table is not None:
@@ -103,13 +110,13 @@ def draw(img, finder, found, table, mouse=None, room=SHOWN, creeper=None):
         colour = RED if off > limit(finder) else GREEN
         cv2.polylines(out, [c], True, colour, 3, cv2.LINE_AA)
         write(out, str(i), tuple(int(v) for v in c.mean(axis=0) - (8, -8)), colour)
-    if creeper is not None and table is not None:
-        draw_creeper(out, creeper, table, img.shape, scale)
+    if thing is not None and table is not None:
+        mark(out, thing, table, img.shape, scale)
     text, good = summary(finder, found, table)
     write(out, text, (15, 35), GREEN if good else YELLOW)
     if table is not None:
-        write(out, f"creeper: {where(*creeper.grip)}" if creeper else "no creeper", (15, out.shape[0] - 50),
-              GREEN if creeper else YELLOW)
+        write(out, f"{name}: {where(*thing.grip)}" if thing else f"no {name}", (15, out.shape[0] - 50),
+              GREEN if thing else YELLOW)
     if table is not None and mouse is not None:
         x, y = table.mm([np.array(mouse) / scale])[0]
         write(out, f"mouse: {where(x, y)}", (15, out.shape[0] - 20))

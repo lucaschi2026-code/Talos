@@ -1,0 +1,614 @@
+"""Grab the cube the camera sees, set it down somewhere else, and measure how far off the camera's aim was.
+
+    control\\run.bat ..\\cv\\pick.py --port COM3
+
+Close the other camera and drive windows first. Only the green cube on the table. Nothing moves until
+you press a key:
+
+    T        motors on / off. Off makes the arm go limp: HOLD IT FIRST
+    G        grab the cube and set it down on the next spot, once
+    A        all: keep going until it has been to every spot
+    Space    STOP: hold exactly where it is. The gripper stops squeezing too
+    B        after a stop: go back to where it started
+    Esc      quit. The arm keeps holding; press T before quitting to let it go limp
+
+How the aim gets measured: after setting the cube down, the gripper turns a quarter and squeezes it once
+more. A squeeze pushes the cube flat against the fixed finger, so two squeezes tell the arm exactly
+where the cube is in its own joints' terms, whatever the camera thinks. Then the arm gets out of the
+way and the camera looks. The difference goes in cv/placed.json, and the next grabs use it.
+
+The jaw closes slowly, stops as soon as it meets the cube, and holds on with about a seventh of its strength.
+
+It stops with the finger 4 mm above the table, going by where the markers were touched. It comes down in small steps, and if two
+steps don't bring it lower, something is in the way. If the jaw closes on nothing it tries once more, a bit lower.
+"""
+
+import argparse
+import json
+import sys
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "control"))
+from aim_test import AGREE, LOST, SEEN, SEEN_FOR, Driver, draw_cube, lines, past_limit, the_cube  # noqa: E402
+from bus import BusError  # noqa: E402
+from find_blocks import find_blocks  # noqa: E402
+from find_markers import MARKERS, MarkerFinder  # noqa: E402
+from find_object import camera_position  # noqa: E402
+from joints import TORQUE_LIMIT  # noqa: E402
+from phone_camera import PORT, PhoneCamera  # noqa: E402
+from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
+from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting  # noqa: E402
+
+OUT = HERE / "placed.json"
+WINDOW = "Talos: grab and place"
+CRUISE, SLOW, OPENING, CLOSING = np.radians([30, 8, 40, 12])    # rad/s for the fastest joint: up high, near the
+                                # table, the jaw
+SIDE = 25.0                     # mm: the cube
+FACE = 0.5                      # mm: the fixed finger's face is this far behind the fingertips' middle
+OPEN = np.radians(60)           # the moving finger is then above the cube's top, so it can't land on it
+ROOM = 12.0                     # mm left between the fixed finger and the cube on the way down, for bad aim
+ROOM_KNOWN = 6.0                # mm, when the arm put it there itself
+BACK_OFF = 5.0                  # mm the fixed finger steps back after letting go, so it doesn't drag the cube up
+HOVER = 60.0                    # mm: fingertips above the table
+NEAR = 34.0                     # mm: from here down it goes in steps, feeling for the table
+STEP = 3.0                      # mm
+LOW = 7.0                       # mm: the tip point above the table when it grabs. The finger's edge reaches 3 mm below
+                                # that point. The open jaw hangs higher: from 13 mm the real one slid over the cube's top
+LOWER = 4.5                     # mm: the same for the second try, if the jaw closed on nothing
+TOUCH = 4.0                     # mm: fingertips this much higher than they should be ...
+STUCK = 1.0                     # mm: ... and the last step down moved them less than this: they're on something
+ON_TOP = 17.0                   # mm: touching something higher than this isn't the table
+HELD = np.radians([14, 50])     # jaw angle with the cube in it
+HOLDING, CLOSES, OPENS = 15, 15, 20     # % of its strength the jaw's motor may use. 10 % is about 5 N at the
+                                # fingertips; the cube weighs 0.1 to 0.2 N
+STOPPED, STOPPED_FOR = np.radians(0.3), 0.12    # the jaw moving less than this in this many s has met something
+EMPTY = np.radians(3)           # the jaw closing to less than this means there's nothing in it
+SLIPPED = np.radians(3)         # the jaw closing this much further than where it met the cube means it's gone
+TRIMS, TRIM_TO, SAG_MOST = 4, 0.8, 14.0         # sag: goes at it, until within this many mm, and never more than this
+FIRST_GUESS = 5.0               # mm: the arm lands about this much short, from the tries by eye (cv/aim.json)
+NEARBY = 70.0                   # mm: how far one measured miss says something about its surroundings
+BY_EYE = 0.3                    # how much a try by eye counts, against 1 for a measured one
+FAR_OFF = 30.0                  # mm: a bigger miss than this can't be right
+SPOTS = [(r * np.cos(np.radians(a)), r * np.sin(np.radians(a))) for r, a in
+         ((195, 0), (180, 28), (215, 16), (170, 48), (220, -8), (175, -22), (205, 38), (190, -32))]
+
+
+def unit(a):
+    return np.array([np.cos(a), np.sin(a)])
+
+
+def table_height(path=MARKERS):
+    """The table isn't quite level with the arm's base: a plane through where the markers were touched, as f(xy)."""
+    p = np.array([m["centre_mm"] for m in json.loads(Path(path).read_text())["markers"].values()], float)
+    w = np.linalg.lstsq(np.column_stack([p[:, :2], np.ones(len(p))]), p[:, 2], rcond=None)[0]
+    return lambda xy: float(w[:2] @ np.asarray(xy, float)[:2] + w[2])
+
+
+class Aim:
+    """Turns where the camera sees the cube into where the arm must go, from the misses measured so far."""
+
+    def __init__(self, path=OUT, by_eye=None):
+        self.path = path
+        self.tries = json.loads(path.read_text())["tries"] if path and path.exists() else []
+        self.by_eye = json.loads(by_eye.read_text())["tries"] if by_eye and by_eye.exists() else []
+
+    def miss(self, seen):
+        seen = np.asarray(seen, float)
+        total, weights = 0.2 * FIRST_GUESS * seen / np.hypot(*seen), 0.2
+        for t, arm, count in [(t, t["arm_mm"], 1) for t in self.tries] + \
+                             [(t, t["joints_say_mm"][:2], BY_EYE) for t in self.by_eye]:
+            w = count * np.exp(-np.sum((seen - t["camera_mm"]) ** 2) / (2 * NEARBY ** 2))
+            total, weights = total + w * (np.array(arm) - t["camera_mm"]), weights + w
+        return total / weights
+
+    def add(self, seen, really, **more):
+        """Remember a measured miss. Returns how far off the aim would have been there, mm, before knowing it."""
+        off = float(np.hypot(*(seen + self.miss(seen) - really)))
+        self.tries.append(dict(time=datetime.now().isoformat(timespec="seconds"),
+                               camera_mm=[round(float(v), 1) for v in seen],
+                               arm_mm=[round(float(v), 1) for v in really], would_miss_mm=round(off, 1), **more))
+        if self.path:
+            self.path.write_text(json.dumps(dict(
+                about="pick.py: the camera saw the cube at camera_mm, and the arm's joints say it was at arm_mm. "
+                      "x forward, y left. would_miss_mm: how far off the arm would have been, going by the tries before",
+                tries=self.tries), indent=2) + "\n")
+        return off
+
+
+class Unsure(Exception):
+    """It holds something, but not as expected: stop, and keep holding it."""
+    def __init__(self, met):
+        self.met = met
+        super().__init__(f"Holding something, but the jaw is at {np.degrees(met):.0f} deg, not about 27. "
+                         "It won't let go until you press B.")
+
+
+class Trouble(Exception):
+    """Something didn't go as planned. The message is for the screen."""
+
+
+class Pick:
+    """The whole job, as a generator that waits with `yield`. No window or camera here, so it can be tested."""
+
+    def __init__(self, driver, reach, aim, table=lambda xy: 0.0):
+        self.driver, self.reach, self.aim, self.table = driver, reach, aim, table
+        self.recent, self.cube, self.camera = deque(), None, None
+        self.state, self.job, self.doing, self.note = "ready", None, "", ""      # ready, working, stopped
+        self.home, self.sag, self.done, self.now = None, np.zeros(3), 0, 0.0
+        self.log = lambda text: None            # what it feels, for working out what went wrong
+
+    # ------------------------------------------------------------------ keys and pictures
+
+    def see(self, t, cube, camera, good):
+        """A new picture. The cube counts once it has been in the same place for a moment."""
+        self.now = t
+        if cube is None or not good:
+            self.recent.clear()
+            self.cube = None
+            return
+        self.recent.append((t, cube))
+        while self.recent[0][0] < t - 2:
+            self.recent.popleft()
+        spots = np.array([c.centre for _, c in self.recent])
+        middle = np.median(spots, axis=0)
+        steady = len(spots) >= SEEN and t - self.recent[0][0] >= SEEN_FOR and np.hypot(*(spots - middle).T).max() < AGREE
+        self.cube = min((c for _, c in self.recent), key=lambda c: np.hypot(*(c.centre - middle))) if steady else None
+        self.camera = camera
+
+    def motors(self):
+        d = self.driver
+        if d.torque and self.state == "working":
+            self.note = "Press Space to stop it first."
+            return
+        if d.torque:
+            d.set_torque(False)
+            self.state, self.job, self.home, self.note = "ready", None, None, "Motors off: the arm is limp."
+            return
+        past = past_limit(d.angles, self.reach.low, self.reach.high)
+        if past:
+            self.note = past
+            return
+        d.set_torque(True)
+        self.note = "Motors on. Let go slowly."
+
+    def start(self, times=1):
+        if not self.driver.torque:
+            self.note = "Turn the motors on first (T)."
+        elif self.state == "stopped":
+            self.note = "Press B to go back first."
+        elif self.state == "working":
+            pass
+        elif self.cube is None:
+            self.note = "Can't see the cube steadily yet. Keep the arm and your hands out of the way."
+        else:
+            self.reach.place_phone(self.camera)
+            self.home, self.sag = self.driver.goal.copy(), np.zeros(3)
+            self.state, self.job, self.note = "working", self._rounds(self.cube, times), ""
+
+    def stop(self, note="Stopped: holding here."):
+        self.driver.stop()
+        if self.state == "working":
+            self.state, self.job = "stopped", None
+        self.note, self.driver.note = note, ""
+
+    def go_back(self):
+        if self.state == "stopped" and self.home is not None and self.driver.torque:
+            self.state, self.job, self.note = "working", self._home(), ""
+
+    def tick(self):
+        """Follow the driver, and take the job a step further."""
+        d = self.driver
+        if d.note:
+            self.note, d.note = d.note, ""
+            if self.state == "working":
+                self.state, self.job = "stopped", None
+        if self.job is None:
+            return
+        try:
+            next(self.job)
+        except StopIteration:
+            self.state, self.job, self.doing = "ready", None, ""
+        except (Trouble, Unsure, CantReach) as e:
+            self.stop(str(e))
+            if isinstance(e, Unsure):
+                self.driver.grip(e.met, HOLDING)        # stopping eases the jaw off; this keeps it holding
+
+    def headline(self):
+        """(what to do now, colour)"""
+        if self.driver.lost >= LOST:
+            return "The arm isn't answering: check the 12 V plug and the USB cable", RED
+        if self.state == "working":
+            return f"{self.doing}. Space = STOP", YELLOW
+        if self.state == "stopped":
+            return "Stopped. B = go back, or T = motors off (hold the arm)", YELLOW
+        if not self.driver.torque:
+            return "Motors off. Hold the arm up out of the way, then press T", WHITE
+        if self.cube is None:
+            return "Looking for the cube...", YELLOW
+        return "Ready. Hands clear, then G = grab once, A = all spots", GREEN
+
+    # ------------------------------------------------------------------ moving
+
+    def _move(self, stops, speed=CRUISE):
+        self.driver.go(stops, speed)
+        yield
+        while not self.driver.settled():
+            yield
+        d = self.driver
+        (tip, _, _), (goal, _, _) = self.reach.tip(d.angles), self.reach.tip(d.goal)
+        self.log(f"tip {tip.round(1)} told {goal.round(1)} jaw {np.degrees(d.angles[JAW]):.0f} sag {self.sag.round(1)} "
+                 f"loads {np.round(d.loads).astype(int)}")
+
+    def _pose(self, xy, height, opens, jaw):
+        """Fingertips at xy, `height` mm above the table there, allowing for the sag found so far."""
+        return self.reach.at(np.asarray(xy) + self.sag[:2], self.table(xy) + height + self.sag[2], opens, jaw)
+
+    def _short(self, xy, height):
+        """How far the joints say the fingertips are from there, mm."""
+        return np.array([*xy, self.table(xy) + height]) - self.reach.tip(self.driver.angles)[0]
+
+    def _travel(self, goal):
+        """Straight there if that stays up high, or folded up and round."""
+        now = self.driver.goal.copy()
+        high = min(self.reach.tip(now + (goal - now) * k)[0][2] for k in np.linspace(0, 1, 20)) > HOVER - 12
+        stops = [now, goal] if high and self.reach.blocked([now, goal]) is None else self.reach.route(now, goal)
+        yield from self._move(stops[1:])
+
+    def _hover(self, xy, opens, jaw, height=HOVER, trims=TRIMS):
+        """Go above a place, and make up for the sag there."""
+        yield from self._travel(self._pose(xy, height, opens, jaw))
+        for _ in range(trims):
+            short = self._short(xy, height)
+            if np.abs(short).max() < TRIM_TO or np.abs(self.sag + short).max() > SAG_MOST:
+                break
+            self.sag = self.sag + short
+            yield from self._move([self._pose(xy, height, opens, jaw)], SLOW)
+
+    def _down(self, xy, opens, jaw, low, settle=True):
+        """Come down until it's `low`, or touches. Returns the height it got to, and whether it touched."""
+        yield from self._move([self._pose(xy, h, opens, jaw) for h in np.arange(HOVER - 5, NEAR, -5.0)] +
+                              [self._pose(xy, NEAR, opens, jaw)], CRUISE / 2)
+        # The joints stick a little, so they settle higher coming down than they did going up while
+        # hovering. Nothing can be touching yet, so what's off here is that, and gets made up for.
+        short = self._short(xy, NEAR)
+        if np.abs(self.sag + short).max() < SAG_MOST:
+            self.sag, short = self.sag + short, np.zeros(3)
+        was, stuck = NEAR - self._short(xy, NEAR)[2], 0
+        for h in np.append(np.arange(NEAR - STEP, low, -STEP), low):
+            yield from self._move([self._pose(xy, h, opens, jaw)], SLOW)
+            now = h - self._short(xy, h)[2]
+            # One step that goes nowhere can be a sticky joint. Two in a row is something in the way
+            stuck = stuck + 1 if now - h + short[2] > TOUCH and was - now < STUCK else 0
+            if stuck == 2:
+                self.log(f"touching something {now:.1f} mm up")
+                return now, True
+            was = now
+        if settle:
+            yield from self._settle_at(xy, low, opens, jaw)
+        return low, False
+
+    def _settle_at(self, xy, height, opens, jaw):
+        """Near the table the joints sag and stick differently than up high: put the fingertips right where they belong."""
+        for _ in range(3):
+            short = self._short(xy, height)
+            if abs(short[2]) < 1.5 or np.abs(self.sag + short).max() > SAG_MOST:
+                break
+            self.sag = self.sag + 0.6 * short       # not all at once: a sticky joint lets go with a jump
+            yield from self._move([self._pose(xy, height, opens, jaw)], SLOW)
+
+    def _up(self, xy, opens, jaw, since, speed=CRUISE / 2):
+        yield from self._move([self._pose(xy, h, opens, jaw) for h in np.arange(since + 5, HOVER, 5.0)] +
+                              [self._pose(xy, HOVER, opens, jaw)], speed)
+
+    def _home(self):
+        self.doing = "Going back"
+        self.reach.place_thing((5000, 5000), 0)
+        self.sag = np.zeros(3)
+        if self.driver.met is not None:         # still holding something: open right there, gently, before leaving
+            self.driver.grip(None, OPENS)
+            q = self.driver.goal.copy()
+            q[JAW] = OPEN
+            yield from self._move([q], OPENING / 2)
+        yield from self._move(self.reach.route(self.driver.goal, self.home)[1:])
+
+    # ------------------------------------------------------------------ the job
+
+    def _ways(self, at, along, room):
+        """Ways to grab a cube there: which way the jaw opens, least wrist roll first."""
+        ways = []
+        for k in range(4):
+            opens, why = along + k * np.pi / 2, None
+            xy = self._beside(at, opens, room)
+            try:
+                q = [self._pose(xy, h, opens, OPEN) for h in (LOWER, HOVER)][1]
+                ways.append((abs(q[ROLL]), opens))
+            except CantReach as e:
+                why = e
+        if not ways:
+            raise why or CantReach("Can't reach the cube there.")
+        return [o for _, o in sorted(ways)]
+
+    @staticmethod
+    def _beside(at, opens, room=0.0):
+        """Where the fingertips go so the fixed finger is `room` mm short of a cube centred at `at`."""
+        return np.asarray(at) - unit(opens) * (SIDE / 2 - FACE + room)
+
+    def _squeeze(self, at, opens, room):
+        """Come down round the cube and close on it. Returns (where the fingertips went, the height there)."""
+        xy = self._beside(at, opens, room)
+        self.reach.place_thing(at, opens)
+        yield from self._hover(xy, opens, OPEN)
+        self.reach.place_thing((5000, 5000), 0)
+        height, touched = yield from self._down(xy, opens, OPEN, LOW)
+        if touched and height > ON_TOP:
+            yield from self._up(xy, opens, OPEN, height)
+            raise Trouble(f"A finger touched something {height:.0f} mm up, probably the cube's top, so it went back up. "
+                          "Press B, then try again.")
+        if touched:                             # the table is higher than it should be: come up off it
+            height += LOW
+            yield from self._move([self._pose(xy, height, opens, OPEN)], SLOW)
+        met = yield from self._close(xy, opens, height)
+        if met < EMPTY:                         # it may have slid over the cube's top: once more, a little lower
+            self.log("closed on nothing, trying again lower")
+            self.driver.grip(None, OPENS)
+            yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING)
+            height -= LOW - LOWER
+            yield from self._move([self._pose(xy, height, opens, OPEN)], SLOW)
+            yield from self._settle_at(xy, height, opens, OPEN)
+            met = yield from self._close(xy, opens, height)
+        if met > EMPTY and not HELD[0] < met < HELD[1]:         # not sure what this is, so don't let go of it
+            raise Unsure(met)
+        if not self._holding():
+            angle = np.degrees(self.driver.angles[JAW])
+            self.driver.grip(None, OPENS)
+            yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING)
+            yield from self._up(xy, opens, OPEN, height)
+            raise Trouble(f"Missed: the jaw closed to {angle:.0f} deg without the cube. Press B, then try again.")
+        return xy, height
+
+    def _close(self, xy, opens, height):
+        """Close slowly until the jaw meets something, then hold on with just enough. Returns the angle it met it at."""
+        d = self.driver
+        start = d.angles[JAW]
+        d.grip(None, CLOSES)
+        d.go([self._pose(xy, height, opens, 0.0)], CLOSING)
+        while True:
+            yield
+            with d.lock:
+                past = [(t, q[JAW]) for t, q in d.past]
+            if len(past) < 4 or past[-1][0] - past[0][0] < STOPPED_FOR:
+                continue
+            last = [q for t, q in past if t >= past[-1][0] - STOPPED_FOR]
+            if d.settled() or (np.ptp(last) < STOPPED and start - last[-1] > np.radians(3)):
+                break
+        met = float(d.angles[JAW])
+        self.log(f"jaw stopped at {np.degrees(met):.1f} deg, told {np.degrees(d.goal[JAW]):.1f}, load {abs(d.loads[JAW]):.0f} %")
+        if HELD[0] < met < HELD[1]:
+            d.grip(met, HOLDING)
+            yield
+            while not d.settled():
+                yield
+            self.log(f"holding at {np.degrees(d.angles[JAW]):.1f} deg with {abs(d.loads[JAW]):.0f} %")
+        return met
+
+    def _holding(self):
+        """Is the cube still between the fingers? Without it the jaw closes further."""
+        d = self.driver
+        return d.met is not None and HELD[0] < d.angles[JAW] < HELD[1] and d.angles[JAW] > d.met - SLIPPED
+
+    def _against(self):
+        """With the cube held: (the direction it's squeezed along, where its middle is along that)."""
+        tip, opens, _ = self.reach.tip(self.driver.angles)
+        return unit(opens), float(tip[:2] @ unit(opens)) + SIDE / 2 - FACE
+
+    def _let_go(self, xy, opens, height):
+        """Open the jaw, step back from the cube and go up. Returns what _against does, for where it's left."""
+        way, held = self._against()
+        self.driver.grip(None, OPENS)
+        yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING / 2)
+        # Without the squeeze the arm springs a little. The fixed finger can push the cube along, never pull it
+        left = max(held, float(self._against()[1]))
+        clear = np.asarray(xy) - unit(opens) * BACK_OFF
+        # Nothing holds the arm up any more either, so it sinks a little: rise while stepping back
+        yield from self._move([self._pose(clear, height + 2, opens, OPEN)], SLOW)
+        yield from self._up(clear, opens, OPEN, height + 2)
+        return way, left
+
+    def _rounds(self, cube, times):
+        at, along, room = cube.centre + self.aim.miss(cube.centre), cube.along, ROOM
+        for n in range(times):
+            spot = self._next_spot(at)
+            self.doing = f"Grabbing the cube ({n + 1} of {times})" if times > 1 else "Grabbing the cube"
+            opens = self._ways(at, along, room)[0]
+            xy, height = yield from self._squeeze(at, opens, room)
+            yield from self._up(xy, opens, self.driver.met, height)
+            if not self._holding():
+                raise Trouble("Dropped it on the way up. Press B, then try again.")
+
+            self.doing = "Carrying it"
+            opens = self._ways(spot, np.arctan2(spot[1], spot[0]), 0.0)[0]
+            there = self._beside(spot, opens)
+            yield from self._hover(there, opens, self.driver.met, trims=1)      # not long in the air
+            if not self._holding():
+                raise Trouble("Dropped it on the way. Press B, then try again.")
+            self.doing = "Setting it down"
+            down, touched = yield from self._down(there, opens, self.driver.met, height, settle=False)
+            if touched:                         # stop pressing, or it springs when it lets go and drags the cube
+                down += 2.0
+                yield from self._move([self._pose(there, down, opens, self.driver.met)], SLOW)
+            way1, along1 = yield from self._let_go(there, opens, down)
+
+            self.doing = "Squeezing it square, to measure where it is"
+            turned = next((o for o in self._ways(spot, opens, ROOM_KNOWN)
+                           if abs(np.cos(o - opens)) < 0.5), None)
+            if turned is None:
+                raise Trouble("Can't turn the gripper there to measure it. Press B, then try again.")
+            xy, height = yield from self._squeeze(spot, turned, ROOM_KNOWN)
+            way2, along2 = yield from self._let_go(xy, turned, height)
+            really = np.linalg.solve(np.array([way1, way2]), [along1, along2])
+
+            yield from self._home()
+            self.doing = "Looking where it ended up"
+            self.recent.clear()
+            self.cube, since = None, self.now
+            while self.cube is None:
+                if self.now - since > 10:
+                    raise Trouble("Set it down, but the camera can't see it. Press B, and check the picture.")
+                yield
+            seen = self.cube.centre
+            if np.hypot(*(seen - really)) > FAR_OFF:
+                raise Trouble(f"The camera sees it {np.hypot(*(seen - really)):.0f} mm from where the arm put it. "
+                              "Did something move? Not saved.")
+            off = self.aim.add(seen, really, opens_deg=round(float(np.degrees(opens)), 1),
+                               table_mm=round(self.table(spot), 1), set_down_mm=round(float(down), 1))
+            self.done += 1
+            miss = really - seen
+            self.note = (f"{self.done} placed. The camera was {np.hypot(*miss):.0f} mm off there; "
+                         f"with what it knew, the arm would have been {off:.0f} mm off.")
+            at, along, room = really, float(np.arctan2(way2[1], way2[0])), ROOM_KNOWN
+
+    def _next_spot(self, at):
+        """The spot with the fewest tries round it, that isn't where the cube is now and can be reached."""
+        def tried(s):
+            return sum(np.hypot(*(np.array(t["arm_mm"]) - s)) < 15 for t in self.aim.tries)
+
+        for spot in sorted((np.array(s) for s in SPOTS), key=tried):
+            if np.hypot(*(spot - at)) < 40:
+                continue
+            try:
+                first = self._ways(spot, np.arctan2(spot[1], spot[0]), 0.0)[0]
+                if any(abs(np.cos(o - first)) < 0.5 for o in self._ways(spot, first, ROOM_KNOWN)):
+                    return spot
+            except CantReach:
+                continue
+        raise Trouble("No free spot to set it down on. Move the cube to the middle.")
+
+
+class Recorder:
+    """Keeps what the camera saw during each grab, and what the joints said, in cv/grabs, to see what went wrong."""
+
+    def __init__(self, folder=HERE / "grabs"):
+        self.folder, self.file, self.until, self.last = Path(folder), None, 0.0, 0.0
+
+    def __call__(self, now, picture, pick, table):
+        if pick.state == "working":
+            if self.file is None:
+                here = self.folder / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+                here.mkdir(parents=True, exist_ok=True)
+                (self.folder / ".gitignore").write_text("*\n")
+                self.file, self.here, self.number = open(here / "joints.jsonl", "w"), here, 0
+                c = pick.cube
+                self.note(start=dict(cube_mm=c and c.centre.tolist(), along=c and float(c.along),
+                                     correction_mm=c and pick.aim.miss(c.centre).tolist(),
+                                     camera_mm=pick.camera is not None and np.asarray(pick.camera).tolist(),
+                                     to_pixel=table is not None and table.to_pixel.tolist()))
+            self.until = now + 2                # and a little after it stops
+        elif self.file and now > self.until:
+            self.close()
+        if self.file and picture is not None and now - self.last > 0.09:
+            self.last, self.number = now, self.number + 1
+            cv2.imwrite(str(self.here / f"{self.number:05d}.jpg"), picture, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            d = pick.driver
+            self.note(picture=self.number, t=round(now, 3), doing=pick.doing, angles=d.angles.tolist(),
+                      goal=d.goal.tolist(), loads=np.asarray(d.loads).tolist())
+
+    def note(self, **what):
+        self.file.write(json.dumps(what) + "\n")
+
+    def close(self):
+        if self.file:
+            self.file.close()
+            print(f"recorded {self.number} pictures in {self.here}", flush=True)
+            self.file = None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", help="COM port of the adapter (found automatically if left out)")
+    args = ap.parse_args()
+    from real_arm import RealArm
+
+    class GentleArm(RealArm):
+        def limit_jaw(self, percent):
+            self.bus.write2(self.ids[JAW], TORQUE_LIMIT, int(percent * 10))
+
+    finder = MarkerFinder()
+    with PhoneCamera(port=PORT) as cam:
+        try:
+            arm = GentleArm(args.port)
+            arm.configure()
+            arm.limit_jaw(OPENS)
+            driver = Driver(arm)
+        except BusError as e:
+            sys.exit(f"ERROR: {e}")
+        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json"), table_height())
+        pick.log = lambda text: print("      " + text, flush=True)
+        driver.start()
+        print(f"On the phone, open {cam.url}", flush=True)
+        try:
+            loop(cam, finder, driver, pick)
+        finally:
+            driver.running = False
+            driver.join(1)
+            try:
+                if driver.torque:
+                    driver.stop()
+                    print("Quit. The arm is still holding. To let it go limp: hold it, run this again and press T.")
+                arm.close()
+            except BusError:
+                pass
+    cv2.destroyAllWindows()
+
+
+def loop(cam, finder, driver, pick):
+    cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+    cv2.imshow(WINDOW, waiting(cam))
+    room, number, picture, found, table, told = screen_room(), 0, None, {}, None, None
+    record = Recorder()
+    while True:
+        new, number = cam.read(number)
+        if new is not None:
+            picture, found = new, finder.detect(new)
+            seen = finder.fit(found)
+            table = seen or table
+            cam.status, good = summary(finder, found, seen)
+            good = seen is not None and (good or len(found) == 3)       # one marker hidden is fine
+            pick.see(time.monotonic(), the_cube(find_blocks(new, seen)) if seen else None,
+                     camera_position(seen, new.shape) if seen else None, good)
+        else:
+            pick.now = time.monotonic()
+        pick.tick()
+        record(time.monotonic(), new, pick, table)
+        if picture is not None:
+            shown = draw(picture, finder, found, table, None, room, pick.cube, "cube", draw_cube)
+            rows = [pick.headline(), (pick.note, WHITE)]
+            if cam.age() > 2:
+                rows.append(("No picture from the phone: keep the page open", RED))
+            lines(shown, rows)
+            cv2.imshow(WINDOW, shown)
+        if (pick.state, pick.doing, pick.note) != told:
+            told = pick.state, pick.doing, pick.note
+            print(f"{pick.state}: {pick.doing or pick.headline()[0]} | {pick.note}", flush=True)
+        code = cv2.waitKeyEx(15)
+        if code == 27 or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+            record.close()
+            return
+        if code == 32:
+            pick.stop()
+        elif 0 < code < 256:
+            act = {"t": pick.motors, "g": pick.start, "a": lambda: pick.start(len(SPOTS)),
+                   "b": pick.go_back}.get(chr(code).lower())
+            if act:
+                act()
+
+
+if __name__ == "__main__":
+    main()

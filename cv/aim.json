@@ -1,5 +1,5 @@
 {
-  "about": "aim_test.py: the arm was sent over camera_mm, and had to be moved by nudged_mm to be exactly above it. x forward, y left. joints_say_mm: where the joints' own readings put the fingertips",
+  "about": "aim_test.py: the arm was sent over camera_mm, and had to be moved by nudged_mm to be exactly above it. x forward, y left. joints_say_mm: where the joints' own readings put the fingertips. sag_mm: what the arm added by itself for its sag. Tries without 'over' were over the creeper's neck, 60 mm up, with no sag added",
   "tries": [
     {
       "time": "2026-12-22T21:28:48",
@@ -97,6 +97,240 @@
         45.83,
         91.44,
         -63.2,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-24T15:55:23",
+      "over": "cube",
+      "camera_mm": [
+        240.0,
+        -44.8
+      ],
+      "nudged_mm": [
+        4.1,
+        -3.7
+      ],
+      "height_mm": 56.0,
+      "sag_mm": [
+        2.5,
+        0.8,
+        7.2
+      ],
+      "joints_say_mm": [
+        243.6,
+        -48.5,
+        56.6
+      ],
+      "joints_deg": [
+        -11.25,
+        44.47,
+        32.26,
+        91.05,
+        -27.07,
+        0.26
+      ],
+      "goal_deg": [
+        -10.94,
+        43.57,
+        31.35,
+        91.08,
+        -26.82,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-24T15:56:05",
+      "over": "cube",
+      "camera_mm": [
+        200.8,
+        92.6
+      ],
+      "nudged_mm": [
+        0.7,
+        6.1
+      ],
+      "height_mm": 50.0,
+      "sag_mm": [
+        1.3,
+        1.2,
+        4.0
+      ],
+      "joints_say_mm": [
+        201.3,
+        99.0,
+        49.4
+      ],
+      "joints_deg": [
+        26.19,
+        37.62,
+        45.0,
+        90.7,
+        21.8,
+        0.09
+      ],
+      "goal_deg": [
+        26.21,
+        36.49,
+        44.94,
+        90.57,
+        21.83,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-24T15:56:52",
+      "over": "cube",
+      "camera_mm": [
+        256.1,
+        -8.8
+      ],
+      "nudged_mm": [
+        0.0,
+        0.0
+      ],
+      "height_mm": 56.0,
+      "sag_mm": [
+        1.6,
+        -0.2,
+        5.5
+      ],
+      "joints_say_mm": [
+        255.8,
+        -9.0,
+        55.7
+      ],
+      "joints_deg": [
+        -2.02,
+        47.37,
+        28.3,
+        90.7,
+        6.06,
+        0.09
+      ],
+      "goal_deg": [
+        -1.99,
+        46.59,
+        27.51,
+        90.9,
+        6.13,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-24T15:57:41",
+      "over": "cube",
+      "camera_mm": [
+        151.8,
+        -13.7
+      ],
+      "nudged_mm": [
+        10.5,
+        -5.2
+      ],
+      "height_mm": 34.0,
+      "sag_mm": [
+        1.5,
+        -1.0,
+        1.9
+      ],
+      "joints_say_mm": [
+        162.8,
+        -19.3,
+        33.4
+      ],
+      "joints_deg": [
+        -6.77,
+        16.35,
+        80.86,
+        83.67,
+        -9.05,
+        0.18
+      ],
+      "goal_deg": [
+        -6.95,
+        15.42,
+        80.93,
+        83.65,
+        -9.2,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-24T15:59:37",
+      "over": "cube",
+      "camera_mm": [
+        159.1,
+        -87.1
+      ],
+      "nudged_mm": [
+        3.7,
+        -17.8
+      ],
+      "height_mm": 42.0,
+      "sag_mm": [
+        1.4,
+        -1.7,
+        4.9
+      ],
+      "joints_say_mm": [
+        162.5,
+        -105.4,
+        42.6
+      ],
+      "joints_deg": [
+        -32.96,
+        29.53,
+        59.33,
+        90.62,
+        40.43,
+        0.09
+      ],
+      "goal_deg": [
+        -32.99,
+        28.29,
+        59.29,
+        90.42,
+        40.39,
+        0.0
+      ]
+    },
+    {
+      "time": "2026-12-24T17:25:47",
+      "over": "cube",
+      "camera_mm": [
+        167.8,
+        -112.5
+      ],
+      "nudged_mm": [
+        3.7,
+        -15.1
+      ],
+      "height_mm": 50.0,
+      "sag_mm": [
+        1.6,
+        -0.1,
+        3.0
+      ],
+      "joints_say_mm": [
+        171.5,
+        -127.2,
+        50.5
+      ],
+      "joints_deg": [
+        -36.56,
+        33.66,
+        50.27,
+        90.97,
+        -19.42,
+        -0.18
+      ],
+      "goal_deg": [
+        -36.43,
+        33.11,
+        50.14,
+        90.75,
+        -19.24,
         0.0
       ]
     }
