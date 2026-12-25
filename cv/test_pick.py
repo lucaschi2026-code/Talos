@@ -3,7 +3,7 @@ strong as the real ones' torque limits, and the cube can slip, slide or get land
 
     control\\run.bat ..\\cv\\test_pick.py [part]
 
-part: spots, low, high, sticky, gentle, grabs, stops or misses, to run just one. All of them takes several minutes one after
+part: spots, low, high, near, over, table, sticky, gentle, grabs, stops or misses, to run just one. All of them takes several minutes one after
 the other, so run the parts at the same time.
 """
 
@@ -22,7 +22,8 @@ from aim_test import Driver  # noqa: E402
 from find_blocks import Block  # noqa: E402
 from joints import NAMES, SIM_MODEL, load_calibration, to_rad  # noqa: E402
 import pick  # noqa: E402
-from pick import CLOSES, HERE as CV, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick, table_height  # noqa: E402
+import table as tables  # noqa: E402
+from pick import CLOSES, HERE as CV, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick  # noqa: E402
 from reach import CUBE_BOX, ELBOW, JAW, PAN, Reach  # noqa: E402
 
 fails = []
@@ -140,20 +141,22 @@ class Bench:
 
 def spots(cases=((0.0, "level"),)):
     for table, tilt in cases:
+        least = [99.0]
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "placed.json"
             b = Bench(out=out, table=table)
             b.ready()
+            guard = b.driver.guard
+            real = lambda p: least.append(guard(b.driver.angles) - table) or p.state != "working"
             b.pick.start(3 if table else len(SPOTS))
-            b.run(900, lambda p: p.state != "working")
+            b.run(900, real)
             tries = json.loads(out.read_text())["tries"] if out.exists() else []
             want = 3 if table else len(SPOTS)
             check(b.pick.state == "ready" and len(tries) == want,
                   f"table {tilt}: {len(tries)} of {want} grabbed and set down, {b.t / max(1, len(tries)):.0f} s each. "
                   f"Last: \"{b.pick.note}\"")
-            if abs(table) <= 3:
-                most = 3.0 if table else 1.0        # N: a brush as it sets the cube down, never a push
-                check(b.arm.hit < most, f"  it brushes the table with {b.arm.hit:.1f} N at most")
+            check(b.arm.hit == 0 if table < 5 else b.arm.hit < 3, f"  {'the fingers never touch the table' if table < 5 else 'that far off, only a brush'} "
+                  f"({b.arm.hit:.1f} N, {min(least):.1f} mm clear)")
             if not tries:
                 continue
             true = b.arm.cube[0]
@@ -174,7 +177,7 @@ def high():
 
 
 def near():
-    spots(((3.0, "3 mm higher than it thinks"),))
+    spots(((4.0, "4 mm higher than it thinks"),))
 
 
 def over():
@@ -188,6 +191,66 @@ def over():
     pick.LOW = was
     check(any("trying again" in h for h in heard), "too high, it slides over the cube and notices")
     check(b.pick.doing.startswith("Carrying") and b.arm.cube[1] > 40, "and gets it a little lower")
+
+
+def table():
+    """What it does about the table's height: measured or not, tilted, and wrong by more than it can clear."""
+    b = Bench(believe="Measure the table first")
+    b.ready()
+    b.pick.start()
+    check(b.pick.state == "ready" and "Measure" in b.pick.note, "it won't grab before the table has been measured")
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "table.json"
+
+        def why():
+            try:
+                return tables.measured(f)
+            except tables.NotMeasured as e:
+                return str(e)
+        real = lambda x, y: -14 + 0.02 * (x - 200) - 0.03 * y
+        spread = (170, 90), (170, -90), (240, 60), (240, -60), (205, 0)
+        few = []
+        for x, y in spread:
+            few.append(not callable(why()))
+            tables.add((x, y), 57, 57 - real(x, y), f)
+        got = why()
+        check(few == [True] * 4 + [False] and callable(got) and abs(got((180, -30)) - real(180, -30)) < 0.3,
+              "fewer than four places aren't enough; with them all, a tilted table comes out right")
+        noticed = []
+        for x, y in spread:
+            for typo in (-15, 15):
+                tables.add((x, y), 57, 57 - real(x, y) + typo, f)
+                noticed.append(len(tables.places(f)) == 5 and not callable(why()) and f"{x} forward" in why())
+            tables.add((x, y), 57, 57 - real(x, y), f)
+        check(all(noticed) and callable(why()), "a 15 mm typo at any of them is noticed, with where; measuring there again fixes it")
+        old = json.loads(f.read_text())
+        for p in old["places"]:
+            p["time"] = "2026-12-20T10:00:00"
+        f.write_text(json.dumps(old))
+        tables.add((205, 0), 57, 57, f)
+        check(len(tables.places(f)) == 1, "measurements from another day aren't mixed in")
+        f.unlink()
+        for x in (100, 160, 220, 280):
+            tables.add((x, 0), 57, 57, f)
+        check("in a line" in why(), "places all in a line aren't enough either")
+    for up in (9.0, 14.0):              # the table is this much higher than measured
+        b = Bench(table=up)
+        b.ready()
+        b.pick.start()
+        b.run(150, lambda p: p.state != "working")
+        check(b.arm.hit < 6, f"table {up:.0f} mm higher than measured: {b.arm.hit:.1f} N at most, \"{b.pick.note}\"")
+    b = Bench(cube=(170, 110))
+    b.ready()
+    way = b.pick._ways(np.array([200, 0]), 0.0, 0.0)[0]
+    q = b.pick.reach.at((200, 0), 40, way, OPEN)
+    b.driver.go(b.pick.reach.route(b.driver.goal, q)[1:])
+    b.run(12)
+    b.driver.go([b.pick.reach.at((200, 0), -8, way, OPEN)], pick.SLOW)
+    b.run(12)
+    up = b.driver.guard(b.driver.angles)
+    b.run(5)
+    check(b.arm.hit == 0 and up > 4 and abs(b.driver.guard(b.driver.angles) - up) < 1 and "too close to the table" in " ".join(b.said + [b.driver.note, b.pick.note]),
+          f"told to go through the table, it stops, and waits {up:.0f} mm above it")
 
 
 def sticky():
@@ -326,14 +389,12 @@ def misses():
     start = b.arm.cube[0]
     b.pick.start()
     b.run(120, lambda p: p.state != "working")
-    check("cube's top" in b.pick.note, f"landing on it: \"{b.pick.note}\"")
+    check("touched something" in b.pick.note, f"landing on it: \"{b.pick.note}\"")
     check(np.hypot(*(b.arm.cube[0] - start)) < 25, f"without shoving it far ({np.hypot(*(b.arm.cube[0] - start)):.0f} mm)")
-    heights = table_height()
-    check(abs(heights((200, 0))) < 5, f"the table's height comes from the marker touches ({heights((200, 0)):+.1f} mm in the middle)")
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (spots, low, high, near, over, sticky, gentle, grabs, records, stops, misses)}
+    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, misses)}
     for name in sys.argv[1:] or parts:
         print(name)
         parts[name]()

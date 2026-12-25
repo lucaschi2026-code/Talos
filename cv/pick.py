@@ -19,8 +19,9 @@ way and the camera looks. The difference goes in cv/placed.json, and the next gr
 
 The jaw closes slowly, stops as soon as it meets the cube, and holds on with about a seventh of its strength.
 
-It stops with the finger 4 mm above the table, going by where the markers were touched. It comes down in small steps, and if two
-steps don't bring it lower, something is in the way. If the jaw closes on nothing it tries once more, a bit lower.
+It stays off the table: it grabs with the fingers 9 mm above it, and never goes under 3 mm. The table's height
+comes from aim_test.py --table, and it won't grab before that's done. It comes down in small steps, and if two
+steps don't bring it lower, it has touched something and goes back up.
 """
 
 import argparse
@@ -40,11 +41,13 @@ sys.path.insert(0, str(HERE.parent / "control"))
 from aim_test import AGREE, LOST, SEEN, SEEN_FOR, Driver, draw_cube, lines, past_limit, the_cube  # noqa: E402
 from bus import BusError  # noqa: E402
 from find_blocks import find_blocks  # noqa: E402
-from find_markers import MARKERS, MarkerFinder  # noqa: E402
+from find_markers import MarkerFinder  # noqa: E402
 from find_object import camera_position  # noqa: E402
 from joints import TORQUE_LIMIT  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
 from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
+from table import TABLE, NotMeasured, measured  # noqa: E402
+from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting  # noqa: E402
 
 OUT = HERE / "placed.json"
@@ -60,12 +63,11 @@ BACK_OFF = 5.0                  # mm the fixed finger steps back after letting g
 HOVER = 60.0                    # mm: fingertips above the table
 NEAR = 34.0                     # mm: from here down it goes in steps, feeling for the table
 STEP = 3.0                      # mm
-LOW = 7.0                       # mm: the tip point above the table when it grabs. The finger's edge reaches 3 mm below
-                                # that point. The open jaw hangs higher: from 13 mm the real one slid over the cube's top
-LOWER = 4.5                     # mm: the same for the second try, if the jaw closed on nothing
-TOUCH = 4.0                     # mm: fingertips this much higher than they should be ...
+LOW = 12.0                      # mm: the tip point above the table when it grabs. The finger's edge reaches 3 mm below
+                                # that point
+LOWER = 9.0                     # mm: the same for the second try, if the jaw closed on nothing
+TOUCH = 3.0                     # mm: fingertips this much higher than they should be ...
 STUCK = 1.0                     # mm: ... and the last step down moved them less than this: they're on something
-ON_TOP = 17.0                   # mm: touching something higher than this isn't the table
 HELD = np.radians([14, 50])     # jaw angle with the cube in it
 HOLDING, CLOSES, OPENS = 15, 15, 20     # % of its strength the jaw's motor may use. 10 % is about 5 N at the
                                 # fingertips; the cube weighs 0.1 to 0.2 N
@@ -83,13 +85,6 @@ SPOTS = [(r * np.cos(np.radians(a)), r * np.sin(np.radians(a))) for r, a in
 
 def unit(a):
     return np.array([np.cos(a), np.sin(a)])
-
-
-def table_height(path=MARKERS):
-    """The table isn't quite level with the arm's base: a plane through where the markers were touched, as f(xy)."""
-    p = np.array([m["centre_mm"] for m in json.loads(Path(path).read_text())["markers"].values()], float)
-    w = np.linalg.lstsq(np.column_stack([p[:, :2], np.ones(len(p))]), p[:, 2], rcond=None)[0]
-    return lambda xy: float(w[:2] @ np.asarray(xy, float)[:2] + w[2])
 
 
 class Aim:
@@ -139,7 +134,14 @@ class Pick:
     """The whole job, as a generator that waits with `yield`. No window or camera here, so it can be tested."""
 
     def __init__(self, driver, reach, aim, table=lambda xy: 0.0):
+        """table: its height as f(xy), or a message saying why that isn't known."""
         self.driver, self.reach, self.aim, self.table = driver, reach, aim, table
+        lowest = Fingertip()
+        if callable(table):
+            def guard(q):
+                p = lowest(q)[0]
+                return p[2] - table(p)
+            driver.guard = guard
         self.recent, self.cube, self.camera = deque(), None, None
         self.state, self.job, self.doing, self.note = "ready", None, "", ""      # ready, working, stopped
         self.home, self.sag, self.done, self.now = None, np.zeros(3), 0, 0.0
@@ -180,7 +182,9 @@ class Pick:
         self.note = "Motors on. Let go slowly."
 
     def start(self, times=1):
-        if not self.driver.torque:
+        if not callable(self.table):
+            self.note = self.table
+        elif not self.driver.torque:
             self.note = "Turn the motors on first (T)."
         elif self.state == "stopped":
             self.note = "Press B to go back first."
@@ -348,13 +352,10 @@ class Pick:
         yield from self._hover(xy, opens, OPEN)
         self.reach.place_thing((5000, 5000), 0)
         height, touched = yield from self._down(xy, opens, OPEN, LOW)
-        if touched and height > ON_TOP:
+        if touched:
             yield from self._up(xy, opens, OPEN, height)
-            raise Trouble(f"A finger touched something {height:.0f} mm up, probably the cube's top, so it went back up. "
-                          "Press B, then try again.")
-        if touched:                             # the table is higher than it should be: come up off it
-            height += LOW
-            yield from self._move([self._pose(xy, height, opens, OPEN)], SLOW)
+            raise Trouble(f"A finger touched something {height:.0f} mm up, so it went back up. If that wasn't the cube, "
+                          "measure the table again before the next try.")
         met = yield from self._close(xy, opens, height)
         if met < EMPTY:                         # it may have slid over the cube's top: once more, a little lower
             self.log("closed on nothing, trying again lower")
@@ -549,7 +550,17 @@ def main():
             driver = Driver(arm)
         except BusError as e:
             sys.exit(f"ERROR: {e}")
-        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json"), table_height())
+        try:
+            table = measured()
+            print(f"Table: measured {time.strftime('%d %b, %H:%M', time.localtime(TABLE.stat().st_mtime))}", flush=True)
+        except NotMeasured as e:
+            table = str(e)
+        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json"), table)
+        if callable(table):
+            pick.note = (f"Table measured {time.strftime('%d %b %H:%M', time.localtime(TABLE.stat().st_mtime))}. "
+                         "Changed anything on the arm since? Measure it again first.")
+        else:
+            pick.note = table
         pick.log = lambda text: print("      " + text, flush=True)
         driver.start()
         print(f"On the phone, open {cam.url}", flush=True)

@@ -292,6 +292,25 @@ for spot in ((207, -127), (200, 20), (207, 110)):
     b.wait(1)
     check(len(b.arm.written) == n and "77 mm" in b.test.headline()[0], "it says to measure, and the other keys do nothing")
 
+with tempfile.TemporaryDirectory() as tmp:       # --table: the ruler's number, typed in
+    b, f = Bench(), Path(tmp) / "table.json"
+    b.test.hover, b.test.measure, b.test.table = 60, True, f
+    def typed(text):
+        for c in text:
+            b.test.type(c)
+        shown = b.test.headline()[0]
+        b.test.save()
+        return shown
+    typed("44")
+    check(not f.exists() and b.hover(cube()), "nothing can be typed in before it hovers")
+    b.wait(6)
+    says = typed("449\b")
+    kept = json.loads(f.read_text())["places"] if f.exists() else []
+    check(says.endswith("44_") and len(kept) == 1 and kept[0]["ruler_mm"] == 44 and 10 < kept[0]["table_mm"] < 16,
+          f"the ruler's number is kept: \"{b.test.note}\"")
+    typed("4.4")
+    check(len(json.loads(f.read_text())["places"]) == 1 and "can't be right" in b.test.note, f"cm by mistake: \"{b.test.note}\"")
+
 b = Bench()
 b.driver.start()
 b.driver.running = False

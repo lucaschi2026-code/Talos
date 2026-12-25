@@ -48,8 +48,25 @@ predicts a new spot better than about 8 mm. Worst on the right (18 mm, and 17 mm
 straight ahead. Judging by eye is part of that, so `pick.py` lets the arm measure instead: it sets the
 cube down, squeezes it from two sides so its own joints know where it is, and compares that with the camera.
 
-Next:
-1. **Don't run `pick.py` until the arm is fixed.** Two videos of a grab (2026-12-24) showed that the five "Missed" grabs
+To do, in this order (2026-12-24):
+- [x] Reprint the gripper body (TAL-106) on its side
+- [x] Recalibrate the gripper and wrist roll
+- [x] Fit the slide ring, 2.2 mm
+- [ ] Tape the ring to the base; check the 4 screws in the turntable and the 4 under the base
+- [ ] Touch the 4 markers again (`touch_markers.py`): the new gripper moved the wrist and jaw zeros
+- [ ] Measure the table by ruler at 5 places (`aim_test.py --table`). It shows how much droop the ring left, and
+      `pick.py` won't grab without it. Measure again after any change to the arm, the ring or the clamp
+- [ ] Aim test, 6 cube tries (`aim_test.py`)
+- [ ] `pick.py`: one grab (G) in the middle, filmed from the side. Tune the grab: height, squeeze, speed
+- [ ] `pick.py`: all 8 spots (A), then look at `placed.json`: are the misses steady enough to rely on?
+- [ ] The bar and the cylinder, the orange blocks, and placing where asked
+- [ ] The creeper. Then reinforcement learning
+
+`drive_real.py` keeps the whole arm off the table, not just the fingers. Until the table is measured that's 21 mm up
+close in, 31 at 250 mm out and 44 at 300, since the arm droops more the further it reaches.
+
+What went wrong before:
+Two videos of a grab (2026-12-24) showed that the five "Missed" grabs
    were the hardware, not the aim or the height:
    - **The fixed finger (TAL-106) swings out about 20 deg when the jaw squeezes**, so the jaw reads 1 deg with the cube
      in it. By the model the squeeze is a few percent of what the part can take, and the finger is split under the servo's screw
@@ -67,11 +84,10 @@ Next:
      52. That 14 mm is about 4 deg, or 2.5 mm at the turntable's edge, nearly all of the 2.8 mm gap under it. On the
      table the arm rocks back instead of pushing, so the joints feel nothing. `calcs/README.md` allows 0.1 mm of lift
      there and says to fit a slide ring otherwise.
-     Fix: `cad/print/pan-slide-ring_2.4_2.6_2.8mm.3mf` (main folder, new, not test-printed): a C-shaped ring that
-     slides in from the front (`pictures/slide_ring.png`), thickest one that still turns freely. 4 deg is a lot for a
-     servo shaft, so also check the pan horn's screws and the servo's 4 case screws under the base. Then measure again.
-   Then: reprint TAL-106, fit the slide ring, check the calibration, touch the markers again and redo the aim test.
-   The new gripper changes the wrist and jaw zeros, so `markers.json` and `aim.json` have to be redone.
-   After that G once in the middle, then A for all 8 spots. Every grab is recorded in `grabs/`.
-2. Look at `placed.json`: are the misses steady enough to rely on?
-3. Pick up the bar and the cylinder, orange blocks, and place where asked. Then the creeper.
+     Fix: `cad/print/pan-slide-ring_2.2mm.3mf` (main folder; printed, fits well): a C-shaped ring that slides
+     in from the front (`pictures/slide_ring.png`). A 2.6 mm one was way too thick: the
+     case screws pull the servo down 0.3 mm onto its pocket floor, so the gap is 2.5 mm at most, not 2.8, and at the
+     front it's nearly closed while the arm leans forward. Hold the arm upright to measure the gap or fit the ring. The opening is 32 mm
+     wide, so the ring stays 3.3 mm clear of the servo cutout: the servo's ridge stands 0.7 mm above the base there.
+   Both are fixed now. `pick.py` keeps the fingers at least 3 mm off the table, about 9 mm when it grabs. Every grab is
+   recorded in `grabs/`.

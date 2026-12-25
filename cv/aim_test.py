@@ -44,6 +44,8 @@ from find_blocks import HEIGHT as CUBE, find_blocks  # noqa: E402
 from find_object import camera_position, lifted  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
 from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
+import table as tables  # noqa: E402
+from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting, where, write  # noqa: E402
 
 OUT = HERE / "aim.json"
@@ -58,6 +60,9 @@ LOWEST = CUBE_BOX[2] + 3     # mm
 NUDGE, NUDGE_UP, FURTHEST = 1.0, 2.0, 30.0      # mm: one arrow press, one H / L, the most it can add up to
 SEEN, SEEN_FOR, AGREE = 8, 0.8, 2.0     # the cube must be found this often, over this many s, within this many mm
 TRIMS, TRIM_TO, TRIM_MOST = 4, 0.7, 12.0       # sag: at most this many goes, until within this, and never more (mm)
+CLEAR = 3.0                     # mm: with a guard, the lowest edge of the fingers never goes down past this
+BACK_UP = 16.0                  # mm: if it does get that low, it goes this much back up the way it came
+TOLD_LEAST = 0.0                # mm: nor is it ever told to go lower than this, sag and all
 SPOTS = 6                       # tries to do, in different places
 GRIP_REACH = np.radians(8)      # how far past where it met something the jaw is told to go, to keep pushing
 LIMP_SPARE = np.radians(3)      # a joint may be this far past its limit when the motors come on: a limp arm
@@ -93,6 +98,8 @@ class Driver(threading.Thread):
         self.note = ""              # why it stopped by itself, for the screen
         self.past = deque()
         self.met = None             # rad: where the jaw met what it's holding, or None. See grip()
+        self.guard = None           # guard(angles): mm between the fingers and what they mustn't get closer to
+        self.trail = deque(maxlen=400)          # the goals sent lately, to go back along
         self.running = True
 
     def run(self):
@@ -118,7 +125,12 @@ class Driver(threading.Thread):
                 if self.met is not None:
                     left[JAW] = 0.0         # the grip has its own way
                 far = np.abs(left).max()
-                self.goal = self.goal + left * min(1.0, self.speed * dt / far) if far > 0 else self.goal + left
+                goal = self.goal + left * min(1.0, self.speed * dt / far) if far > 0 else self.goal + left
+                if self.guard and self._too_low(goal):
+                    self._back_up()
+                    return
+                self.goal = goal
+                self.trail.append(goal)
                 if far <= self.speed * dt:
                     self.route.pop(0)
                 self.arm.write(self.goal)
@@ -130,6 +142,22 @@ class Driver(threading.Thread):
                 self.lost += 1
                 if self.lost == LOST and self.route:
                     self.route, self.note = [], "The arm stopped answering, so the move was dropped."
+
+    def _too_low(self, goal):
+        """On the way down, and either already at the limit or being sent through the table."""
+        after = self.guard(goal)
+        return after < self.guard(self.goal) and (after < TOLD_LEAST or self.guard(self.angles) < CLEAR)
+
+    def _back_up(self):
+        """Stop, and go back up a little the way it came. Only holding still would let it sag lower."""
+        low, back = self.guard(self.goal), []
+        while self.trail and (not back or self.guard(back[-1]) < low + BACK_UP):
+            back.append(self.trail.pop())
+        jaw = self.angles[JAW]
+        self.route, self.behind, self.met = [np.append(q[:JAW], jaw) for q in back], 0.0, None
+        self.goal = np.append(self.goal[:JAW], jaw)
+        self.arm.write(self.goal)
+        self.note = "Stopped: the fingers were getting too close to the table, so it went back up a little."
 
     def grip(self, met, strength):
         """Hold what the jaw met at this angle: keep pushing past it, with the motor capped at `strength` %, so it
@@ -187,9 +215,11 @@ class Driver(threading.Thread):
 class Test:
     """What each key does. No window or camera here, so it can be tested."""
 
-    def __init__(self, driver, reach, out=OUT, hover=HEIGHT):
+    def __init__(self, driver, reach, out=OUT, hover=HEIGHT, table=None):
         self.driver, self.reach, self.out, self.hover = driver, reach, out, hover
+        self.tip = Fingertip()
         self.measure = hover != HEIGHT          # only there to be measured with a ruler: no nudging or saving
+        self.table, self.typed = table, ""       # table: the file for the ruler's numbers, or None
         self.recent = deque()
         self.cube = self.camera = None       # as last seen steadily; kept while the arm hides it
         self.state = "looking"                  # looking, going, hovering, returning
@@ -314,7 +344,10 @@ class Test:
         self.driver.go([goal])
 
     def save(self):
-        if self.state != "hovering" or self.measure:
+        if self.state != "hovering":
+            return
+        if self.measure:
+            self.ruler()
             return
         if not (self.steady and self.driver.settled()):
             self.note = "Wait until it stops moving, then press Enter."
@@ -342,7 +375,32 @@ class Test:
         self.note = f"Saved {done} of {SPOTS}: it was {np.hypot(*self.offset):.0f} mm off. " + (
             "Press B, move the cube somewhere else, and do another." if done < SPOTS else "That's all of them. Press B.")
 
+    def type(self, key):
+        """A digit, a dot, or \b for the last one gone."""
+        if self.state == "hovering" and self.table and self.steady:
+            self.typed = self.typed[:-1] if key == "\b" else (self.typed + key)[:5]
+
+    def ruler(self):
+        """Enter: keep what the ruler says."""
+        if not self.table or not self.steady:
+            return
+        try:
+            says = float(self.typed)
+        except ValueError:
+            self.note = "Type the ruler's number in mm first."
+            return
+        self.typed = ""
+        joints = self.tip(self.driver.angles)[0]
+        if abs(says - joints[2]) > tables.ODD:
+            self.note = f"{says:g} mm can't be right: the joints say about {joints[2]:.0f}. In mm, not cm? Type it again."
+            return
+        n = tables.add(self.reach.tip(self.driver.angles)[0][:2], joints[2], says, self.table)
+        off = says - joints[2]
+        self.note = f"Saved {n} of {tables.PLACES}: it's {abs(off):.0f} mm {'lower' if off < 0 else 'higher'} than the joints say. " + (
+            "Press B, and move the cube somewhere else." if n < tables.PLACES else "That's all of them. Press B.")
+
     def go_back(self):
+        self.typed = ""
         if self.state in ("hovering", "going", "stopped") and self.back and self.driver.torque:
             # After a stop part of the way, the way back starts with whatever is clear from here
             stops = [self.driver.goal, *self.back]
@@ -388,6 +446,8 @@ class Test:
             return "Stopped. B = go back, or T = motors off (hold the arm)", YELLOW
         if self.state == "hovering" and not self.steady:
             return "Steadying itself...", YELLOW
+        if self.state == "hovering" and self.table:
+            return f"MEASURE: table to the tip of the finger. Type it in mm, then Enter: {self.typed}_", GREEN
         if self.state == "hovering" and self.measure:
             return f"MEASURE NOW: table to the tip of the finger. Should be about {self.hover - 3:.0f} mm. Then press B", GREEN
         if self.state == "hovering":
@@ -437,7 +497,10 @@ def main():
     ap.add_argument("--port", help="COM port of the adapter (found automatically if left out)")
     ap.add_argument("--height", type=float, default=HEIGHT, metavar="MM",
                     help="hover with the fingertips this far above the table, to check with a ruler (default %(default)s)")
+    ap.add_argument("--table", action="store_true", help="measure the table's height by ruler, at a few places, for pick.py")
     args = ap.parse_args()
+    if args.table and args.height == HEIGHT:
+        args.height = 60.0
     if not HEIGHT <= args.height <= 100:
         ap.error(f"--height must be {HEIGHT} to 100")
     from real_arm import RealArm
@@ -449,7 +512,8 @@ def main():
             driver = Driver(arm)
         except BusError as e:
             sys.exit(f"ERROR: {e}")
-        test = Test(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), hover=args.height)
+        test = Test(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), hover=args.height,
+                    table=tables.TABLE if args.table else None)
         driver.start()
         print(f"On the phone, open {cam.url}", flush=True)
         try:
@@ -505,6 +569,8 @@ def loop(cam, finder, driver, test):
             test.stop()
         elif code == 13:
             test.save()
+        elif code == 8 or chr(code & 255) in "0123456789." and 0 < code < 256:
+            test.type(chr(code))
         elif 0 < code < 256:
             act = {"t": test.motors, "g": test.go, "b": test.go_back, "h": lambda: test.nudge(up=NUDGE_UP),
                    "l": lambda: test.nudge(up=-NUDGE_UP)}.get(chr(code).lower())

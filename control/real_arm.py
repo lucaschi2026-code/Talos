@@ -14,8 +14,8 @@ from joints import (ACCELERATION, GOAL_POSITION, GOAL_SPEED, NAMES, PRESENT_POSI
 
 # Torque limit while driving, % of the servo's max. Higher than first_move.py's, since driving
 # reaches out and carries things: the calcs put the shoulder at about 60 % with 200 g at full reach.
-# The gripper's is 1/3 of stall, the sim's sustained-load rule, so a squeeze can be held.
-TORQUE_PCT = {"pan": 40, "shoulder": 70, "elbow": 50, "wrist_flex": 40, "wrist_roll": 30, "gripper": 33}
+# The gripper's is low on purpose: plenty for small blocks, and the fixed finger split once at 33.
+TORQUE_PCT = {"pan": 40, "shoulder": 70, "elbow": 50, "wrist_flex": 40, "wrist_roll": 30, "gripper": 15}
 ACCEL = 30     # x 100 counts/s^2
 SPEED = 600    # counts/s, about 53 deg/s: a little over the jog speed, so it doesn't limit jogging
 

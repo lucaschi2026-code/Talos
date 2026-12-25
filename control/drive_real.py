@@ -5,7 +5,9 @@
 
 The driving keys are the sim's (KEYMAP in sim/drive.py): hold a key and the joint moves at the
 sim's jog speed. Every step is checked in the sim first: a move that would push the arm further
-into the table or into itself isn't sent.
+into the table or into itself isn't sent. Everything past the shoulder stays CLEAR above the table,
+measured by cv/aim_test.py --table. Where it wasn't measured it stays higher, and higher still the
+further out it reaches, since the arm droops more there.
 
     Space   stop: hold exactly where it is
     R       back to the ready pose, at jog speed
@@ -25,31 +27,77 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "sim"))
+sys.path.insert(0, str(HERE.parent / "cv"))
 from drive import JOG_SPEED, JOINTS, KEYMAP, key_label  # noqa: E402  (the sim's keys and speed)
 
 from bus import BusError  # noqa: E402
 from joints import NAMES, SIM_MODEL  # noqa: E402
 from real_arm import TORQUE_PCT, RealArm  # noqa: E402
+from table import NotMeasured, measured, places  # noqa: E402
 
 assert JOINTS == NAMES, "sim/drive.py and control/joints.py list the joints differently"
 LEAD = np.radians(10)        # a target may run this far ahead of its joint (the jaw's squeeze)
+READY_CLEAR = 30.0           # mm: the sim's ready pose is 4 mm above the table; the real one leans back to this
+CLEAR = 3.0                  # mm between the arm and the table
+UNKNOWN, AT = 18.0, 200.0    # mm: how much the arm might droop this far out, where the table wasn't measured. It grows with
+                             # the square of the reach: the weight pulls harder, and the same tilt drops the end more
+MOVING = "upper_arm_link", "forearm_link", "wrist_link", "gripper_link", "moving_jaw"
 CONTINUOUS = 100 / 3         # % of max: the calcs' rule of thumb for sustained load
+
+
+def floor():
+    """(how low the arm may think it is, as f(points in mm); what to say about it)."""
+    def droop(p):
+        return UNKNOWN * (np.asarray(p)[..., 0] ** 2 + np.asarray(p)[..., 1] ** 2) / AT ** 2
+    try:
+        table, far = measured(), max(np.hypot(p["x"], p["y"]) for p in places())
+    except NotMeasured:
+        return lambda p: np.maximum(droop(p), UNKNOWN), "Table not measured: staying well above it, more so far out."
+    return lambda p: table(p) + np.maximum(droop(p) - UNKNOWN * (far / AT) ** 2, 0.0), ""
 
 
 class PoseCheck:
     """How far a pose pushes the arm into the table or itself, from the sim's collision shapes."""
 
-    def __init__(self, m):
-        self.m, self.d = m, mujoco.MjData(m)
+    def __init__(self, m, table=lambda p: 0.0):
+        self.m, self.d, self.table, self.parts = m, mujoco.MjData(m), table, []
+        for g in range(m.ngeom):
+            mesh = m.geom_dataid[g]
+            if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH and "__hull" in m.mesh(mesh).name \
+                    and m.body(m.geom_bodyid[g]).name in MOVING:
+                start = m.mesh_vertadr[mesh]
+                self.parts.append((g, m.mesh_vert[start:start + m.mesh_vertnum[mesh]] * 1000))
+
+    def points(self, q):
+        """The corners of everything past the shoulder, mm."""
+        self.d.qpos[:6] = q
+        mujoco.mj_kinematics(self.m, self.d)
+        return np.vstack([v @ self.d.geom_xmat[g].reshape(3, 3).T + self.d.geom_xpos[g] * 1000 for g, v in self.parts])
+
+    def above(self, q):
+        """mm from the table to whichever part of the arm is closest to it."""
+        p = self.points(q)
+        return float((p[:, 2] - self.table(p)).min())
 
     def depth(self, q):
         self.d.qpos[:6] = q
         mujoco.mj_forward(self.m, self.d)
         return sum(max(0.0, -c.dist) for c in self.d.contact[:self.d.ncon])
 
-    def allowed(self, now, target):
-        """A target is fine if it doesn't push in any deeper than the arm is now (so it can always back out)."""
-        return self.depth(target) <= self.depth(now) + 1e-5
+    def allowed(self, now, target, was):
+        """A target is fine if it doesn't push in any deeper than the arm is now (so it can always back out), and
+        keeps the arm clear of the table, on the way there too. Too low already? Then only higher than `was`,
+        the last target: compared with where the arm is, it could creep down."""
+        low = min(self.above(target), self.above((now + target) / 2) + 1.0)
+        return (low >= CLEAR or self.above(target) > self.above(was)) and self.depth(target) <= self.depth(now) + 1e-5
+
+
+def raised(ready, check):
+    """The ready pose with the shoulder leaned back until it's well clear of the table."""
+    ready = ready.copy()
+    while check.above(ready) < READY_CLEAR:
+        ready[1] -= np.radians(1)
+    return ready
 
 
 def step_targets(targets, angles, pressed, homing, ready, frame, arm, check):
@@ -61,18 +109,18 @@ def step_targets(targets, angles, pressed, homing, ready, frame, arm, check):
         return targets, ""
     want = np.clip(targets + rate, arm.low, arm.high)
     want = np.clip(want, angles - LEAD, angles + LEAD)
-    if check.allowed(angles, want):
+    if check.allowed(angles, want, targets):
         return want, ""
     # Something would hit: take each joint's move on its own, and keep the ones that are fine.
     out, blocked = targets.copy(), []
     for i in np.flatnonzero(want != targets):
         trial = out.copy()
         trial[i] = want[i]
-        if check.allowed(angles, trial):
+        if check.allowed(angles, trial, out):
             out = trial
         else:
             blocked.append(JOINTS[i])
-    return out, f"Not sent: {', '.join(blocked)} would push into the table or the arm."
+    return out, f"Not sent: {', '.join(blocked)} would go too close to the table, or into the arm."
 
 
 def main():
@@ -83,7 +131,9 @@ def main():
     m = mujoco.MjModel.from_xml_path(str(SIM_MODEL))
     d = mujoco.MjData(m)
     ready = m.key("ready").qpos[:6].copy()
-    check = PoseCheck(m)
+    table, about = floor()
+    check = PoseCheck(m, table)
+    ready = raised(ready, check)
 
     try:
         arm = RealArm(args.port)
@@ -95,7 +145,7 @@ def main():
     except BusError as e:
         sys.exit(f"ERROR: {e}")
     targets = angles.copy()
-    ui = dict(homing=False, note="", torque=torque_on, lost=0)
+    ui = dict(homing=False, note=about, torque=torque_on, lost=0)
 
     def set_torque(on):
         try:
