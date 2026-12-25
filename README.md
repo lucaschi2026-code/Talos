@@ -59,8 +59,9 @@
 
 - **Setup:** Ender 3 V3 KE, 0.4 mm nozzle, Creality PLA, 0.2 mm layers, 3 walls, 20 % infill.
 - **Files:** print-ready 3MFs are in [`cad/print/`](cad/print), already turned onto their print face. STEPs are in [`cad/step/`](cad/step). SolidWorks parts and the mated assembly are in [`cad/solidworks/`](cad/solidworks): open `TAL-000_general-assembly_rev-A.SLDASM` and drag the arm. The joints J1–J6 are limit mates over the same ranges as the sim; SolidWorks measures them 0–360°, so a mate reads the joint angle + 180.
-- **Gripper body (TAL-106):** its print file stands the part on end. Lay it on its side in the slicer, so the finger lies along the bed, and turn supports on. Standing up, the layers cut across the finger, and ours split under the servo screw.
+- **Gripper body (TAL-106):** print [`TAL-106_gripper-body_rev-A_on-its-side.3mf`](cad/print/TAL-106_gripper-body_rev-A_on-its-side.3mf), with supports on. The other TAL-106 file stands the part on end. Standing up, the layers cut across the finger, and ours split under the servo screw.
 - **Slide ring:** print [`pan-slide-ring_2.2mm.3mf`](cad/print/pan-slide-ring_2.2mm.3mf) flat, no supports. With the motors off, hold the arm straight up so the gap is even all round, and slide the ring in from the front, open side to the back. The arm should still turn freely by hand. Tape the ring to the base, not to the turntable. The CAD gap is 2.8 mm, but the case screws pull the servo down about 0.3 mm, and a 2.6 mm ring was far too thick. The opening keeps the ring clear of the servo, which stands slightly above the base. The SolidWorks part is [`pan-slide-ring_2.2mm.SLDPRT`](cad/solidworks/pan-slide-ring_2.2mm.SLDPRT).
+- **Test blocks:** a cube, a bar and a cylinder for the arm to pick up are in [`cad/objects/`](cad/objects).
 - **Order:** print the fit gauge (TAL-111) first, then the test pieces, then the arm.
 - **Calcs:** torque, stress and payload checks are in [`calcs/`](calcs).
 
