@@ -1,0 +1,61 @@
+{
+  "about": "aim_test.py --table: table_mm is what the joints would read with the fingertip on the table there, motors on. Delete this file and measure again after changing anything on the arm or its clamp",
+  "places": [
+    {
+      "x": 187.1,
+      "y": -64.1,
+      "joints_mm": 57.4,
+      "ruler_mm": 58.0,
+      "table_mm": -0.6,
+      "time": "2026-12-25T20:50:41"
+    },
+    {
+      "x": 200.4,
+      "y": 55.1,
+      "joints_mm": 57.6,
+      "ruler_mm": 58.0,
+      "table_mm": -0.4,
+      "time": "2026-12-25T20:51:30"
+    },
+    {
+      "x": 127.5,
+      "y": 144.6,
+      "joints_mm": 57.2,
+      "ruler_mm": 57.0,
+      "table_mm": 0.2,
+      "time": "2026-12-25T20:52:16"
+    },
+    {
+      "x": 218.0,
+      "y": -144.7,
+      "joints_mm": 57.7,
+      "ruler_mm": 48.0,
+      "table_mm": 9.7,
+      "time": "2026-12-25T20:53:00"
+    },
+    {
+      "x": 264.0,
+      "y": 92.6,
+      "joints_mm": 56.9,
+      "ruler_mm": 43.0,
+      "table_mm": 13.9,
+      "time": "2026-12-25T20:53:43"
+    },
+    {
+      "x": 157.1,
+      "y": 4.6,
+      "joints_mm": 57.8,
+      "ruler_mm": 63.0,
+      "table_mm": -5.2,
+      "time": "2026-12-25T20:58:55"
+    },
+    {
+      "x": 280.9,
+      "y": -2.2,
+      "joints_mm": 57.4,
+      "ruler_mm": 38.0,
+      "table_mm": 19.4,
+      "time": "2026-12-25T20:59:32"
+    }
+  ]
+}

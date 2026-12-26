@@ -1,0 +1,12 @@
+{
+  "about": "Where the arm goes back to after each move. Set with the R key in aim_test.py or pick.py",
+  "joints_deg": [
+    -79.1,
+    -28.3,
+    98.0,
+    74.09,
+    -0.18,
+    -0.18
+  ],
+  "time": "2026-12-25T21:13:26"
+}

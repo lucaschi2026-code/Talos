@@ -1,0 +1,471 @@
+"""Check the grab-and-place program on a simulated arm with real physics: it sags, its motors are only as
+strong as the real ones' torque limits, and the cube can slip, slide or get landed on.
+
+    control\\run.bat ..\\cv\\test_pick.py [part]
+
+part: spots, low, high, near, over, table, sticky, gentle, grabs, stops or misses, to run just one. All of them takes several minutes one after
+the other, so run the parts at the same time.
+"""
+
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "control"))
+from aim_test import Driver  # noqa: E402
+from find_blocks import Block  # noqa: E402
+from joints import NAMES, SIM_MODEL, load_calibration, to_rad  # noqa: E402
+import pick  # noqa: E402
+import table as tables  # noqa: E402
+from pick import CLOSES, HERE as CV, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick  # noqa: E402
+from reach import CUBE_BOX, ELBOW, JAW, PAN, Reach  # noqa: E402
+
+fails = []
+HOME = np.radians([70, -50, 85, 70, 0, 10.0])
+CAMERA = np.array([190, -233, 562.0])
+DT = 0.02
+STICKY = 0.35       # N m: joint friction. With it they settle about 0.8 deg to either side, depending on the way they came
+joints = [load_calibration()["joints"][n] for n in NAMES]
+LIMITS = np.array([sorted((to_rad(j["min"], j["direction"]), to_rad(j["max"], j["direction"]))) for j in joints])
+STRONG = np.array([40, 70, 50, 40, 30, OPENS]) / 100 * 2.94     # N m: real_arm.TORQUE_PCT of stall
+
+
+def check(ok, what):
+    print(("  ok   " if ok else "  FAIL ") + what, flush=True)
+    if not ok:
+        fails.append(what)
+
+
+class SimArm:
+    """RealArm's methods, on the sim's physics. Soft joints, so it sags a few mm like the real one."""
+
+    def __init__(self, cube, turn=0.0, table=0.0, friction=0.3, soft=25.0, sticky=STICKY, creep=False, mass=0.010):
+        spec = mujoco.MjSpec.from_file(str(SIM_MODEL))
+        body = spec.worldbody.add_body(name="cube", pos=[cube[0] / 1000, cube[1] / 1000, table / 1000 + 0.0126],
+                                       quat=[np.cos(turn / 2), 0, 0, np.sin(turn / 2)])
+        body.add_freejoint()
+        body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.0125] * 3, mass=mass, contype=2, conaffinity=5,
+                      condim=4, friction=[friction, 0.005, 0.0001], priority=1,
+                      solref=[0.003, 1], solimp=[0.98, 0.999, 0.0005, 0.5, 2])     # hard: the squeeze is 50x its weight
+        spec.geom("table").pos[2] = table / 1000
+        spec.option.timestep = 0.001
+        if not creep:           # without this, MuJoCo lets a held thing slide slowly even where friction holds it
+            spec.option.noslip_iterations = 5
+        self.m = m = spec.compile()
+        self.d = mujoco.MjData(m)
+        self.adr = [m.joint(n).qposadr[0] for n in NAMES]
+        m.actuator_gainprm[:6, 0], m.actuator_biasprm[:6, 1], m.actuator_biasprm[:6, 2] = soft, -soft, -1.0
+        for n in NAMES[:JAW]:
+            m.dof_frictionloss[m.joint(n).dofadr[0]] = sticky
+        m.actuator_forcerange[:6] = np.column_stack([-STRONG, STRONG])
+        self.low, self.high = LIMITS.T
+        self.d.qpos[self.adr] = self.d.ctrl[:6] = HOME
+        self.on, self.jammed, self.squeezed = True, None, 0.0
+        self.hit, self.table_geom, self.cube_body = 0.0, m.geom("table").id, m.body("cube").id
+        mujoco.mj_forward(m, self.d)
+
+    def read(self):
+        for _ in range(int(DT / self.m.opt.timestep)):
+            mujoco.mj_step(self.m, self.d)
+            if self.jammed is not None:         # something holds this joint where it was
+                self.d.qpos[self.adr[self.jammed[0]]], self.d.qvel[self.jammed[0]] = self.jammed[1], 0
+        for i in range(self.d.ncon):            # N: how hard the arm hits the table
+            pair = list(self.d.contact[i].geom)
+            if self.table_geom in pair:
+                pair.remove(self.table_geom)
+                if self.m.geom_bodyid[pair[0]] not in (0, self.cube_body):
+                    f = np.zeros(6)
+                    mujoco.mj_contactForce(self.m, self.d, i, f)
+                    self.hit = max(self.hit, f[0])
+        self.squeezed = max(self.squeezed, abs(self.d.actuator_force[JAW]) / 0.0294)
+        return self.d.qpos[self.adr].copy(), self.d.actuator_force[:6] / 0.0294        # % of stall, like the servos
+
+    def write(self, q):
+        self.d.ctrl[:6] = np.clip(q, self.low, self.high)
+
+    def limit_jaw(self, percent):
+        self.m.actuator_forcerange[JAW] = -percent * 0.0294, percent * 0.0294
+
+    def torque_is_on(self):
+        return self.on
+
+    def hold(self):
+        self.d.ctrl[:6] = self.d.qpos[self.adr]
+
+    @property
+    def cube(self):
+        """(where it is, mm; how high its middle is, mm; how far it's turned, rad, within a quarter)"""
+        p, R = self.d.body("cube").xpos * 1000, self.d.body("cube").xmat.reshape(3, 3)
+        return p[:2].copy(), p[2], np.arctan2(R[1, 0], R[0, 0]) % (np.pi / 2)
+
+
+def wrong(xy):
+    """What the camera makes of a place: a few mm short everywhere, worse to the right, like the real one."""
+    x, y = xy
+    return np.array([x - 7 + 0.03 * (x - 200), y + 2 + (0.09 * -y if y < 0 else -0.02 * y)])
+
+
+class Bench:
+    def __init__(self, cube=(195, 5), turn=0.3, out=None, table=0.0, sees=wrong, believe=lambda xy: 0.0, **arm):
+        self.arm, self.t, self.sees = SimArm(cube, turn, table, **arm), 0.0, sees
+        self.driver = Driver(self.arm)
+        self.pick = Pick(self.driver, Reach(self.arm.low, self.arm.high, thing="cube", box=CUBE_BOX), Aim(out), believe)
+        self.said, self.hidden, self.highest = [], False, 0.0
+
+    def run(self, seconds, until=None):
+        for k in range(int(seconds / DT)):
+            self.t += DT
+            self.driver.step(self.t, DT)
+            at, up, turn = self.arm.cube
+            self.highest = max(self.highest, up)
+            if k % 5 == 0:
+                away = np.abs(self.driver.angles - HOME)[:5].max() < 0.1 and not self.hidden
+                self.pick.see(self.t, Block("cube", self.sees(at), turn, 0.95, np.zeros((4, 2))) if away else None,
+                              CAMERA, True)
+            self.pick.tick()
+            if self.pick.note and (not self.said or self.said[-1] != self.pick.note):
+                self.said.append(self.pick.note)
+            if until and until(self.pick):
+                return True
+        return until is None
+
+    def ready(self):
+        return self.run(5, lambda p: p.cube is not None and self.driver.settled())
+
+
+def spots(cases=((0.0, "level"),)):
+    for table, tilt in cases:
+        least = [99.0]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "placed.json"
+            b = Bench(out=out, table=table)
+            b.ready()
+            guard = b.driver.guard
+            real = lambda p: least.append(guard(b.driver.angles) - table) or p.state != "working"
+            b.pick.start(3 if table else len(SPOTS))
+            b.run(900, real)
+            tries = json.loads(out.read_text())["tries"] if out.exists() else []
+            want = 3 if table else len(SPOTS)
+            check(b.pick.state == "ready" and len(tries) == want,
+                  f"table {tilt}: {len(tries)} of {want} grabbed and set down, {b.t / max(1, len(tries)):.0f} s each. "
+                  f"Last: \"{b.pick.note}\"")
+            check(b.arm.hit == 0 if table < 5 else b.arm.hit < 3, f"  {'the fingers never touch the table' if table < 5 else 'that far off, only a brush'} "
+                  f"({b.arm.hit:.1f} N, {min(least):.1f} mm clear)")
+            if not tries:
+                continue
+            true = b.arm.cube[0]
+            check(np.hypot(*(true - tries[-1]["arm_mm"])) < 1.5,
+                  f"  the squeezes know where it really is, within {np.hypot(*(true - tries[-1]['arm_mm'])):.1f} mm")
+            check(b.arm.cube[1] - table < 14, "  it's left flat on the table")
+            errors = [np.hypot(*(wrong(t["arm_mm"]) - t["camera_mm"])) for t in tries]
+            check(max(errors) < 2.5, f"  so the camera's misses are measured within {max(errors):.1f} mm")
+            print("       would have missed by, one after the other:", [t["would_miss_mm"] for t in tries], flush=True)
+
+
+def low():
+    spots(((-6.0, "6 mm lower than it thinks"),))
+
+
+def high():
+    spots(((6.0, "6 mm higher than it thinks"),))
+
+
+def near():
+    spots(((4.0, "4 mm higher than it thinks"),))
+
+
+def over():
+    """The jaw sliding over the cube's top, as on the real arm: it must notice, go lower and get it."""
+    pick.LOW, was, heard = 20.0, pick.LOW, []
+    b = Bench()
+    b.pick.log = heard.append
+    b.ready()
+    b.pick.start()
+    b.run(60, lambda p: p.state != "working" or p.doing.startswith("Carrying"))
+    pick.LOW = was
+    check(any("trying again" in h for h in heard), "too high, it slides over the cube and notices")
+    check(b.pick.doing.startswith("Carrying") and b.arm.cube[1] > 40, "and gets it a little lower")
+
+
+def table():
+    """What it does about the table's height: measured or not, tilted, and wrong by more than it can clear."""
+    b = Bench(believe="Measure the table first")
+    b.ready()
+    b.pick.start()
+    check(b.pick.state == "ready" and "Measure" in b.pick.note, "it won't grab before the table has been measured")
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "table.json"
+
+        def why():
+            try:
+                return tables.measured(f)
+            except tables.NotMeasured as e:
+                return str(e)
+        real = lambda x, y: -14 + 0.02 * (x - 200) - 0.03 * y
+        spread = (170, 90), (170, -90), (240, 60), (240, -60), (205, 0)
+        few = []
+        for x, y in spread:
+            few.append(not callable(why()))
+            tables.add((x, y), 57, 57 - real(x, y), f)
+        got = why()
+        check(few == [True] * 4 + [False] and callable(got) and abs(got((180, -30)) - real(180, -30)) < 0.3,
+              "fewer than four places aren't enough; with them all, a tilted table comes out right")
+        noticed = []
+        for x, y in spread:
+            for typo in (-15, 15):
+                tables.add((x, y), 57, 57 - real(x, y) + typo, f)
+                noticed.append(len(tables.places(f)) == 5 and not callable(why()) and f"{x} forward" in why())
+            tables.add((x, y), 57, 57 - real(x, y), f)
+        check(all(noticed) and callable(why()), "a 15 mm typo at any of them is noticed, with where; measuring there again fixes it")
+        old = json.loads(f.read_text())
+        for p in old["places"]:
+            p["time"] = "2026-12-20T10:00:00"
+        f.write_text(json.dumps(old))
+        tables.add((205, 0), 57, 57, f)
+        check(len(tables.places(f)) == 1, "measurements from another day aren't mixed in")
+        f.unlink()
+        for x in (100, 160, 220, 280):
+            tables.add((x, 0), 57, 57, f)
+        check("in a line" in why(), "places all in a line aren't enough either")
+        f.unlink()
+        real = ((187.1, -64.1), -0.6), ((200.4, 55.1), -0.4), ((127.5, 144.6), 0.2), ((218.0, -144.7), 9.7), ((264.0, 92.6), 13.9)
+        for (x, y), z in real:          # the real arm, 2026-12-25: it sags more the further it reaches
+            tables.add((x, y), 57, 57 - z, f)
+        got = why()
+        check(callable(got) and max(abs(got(at) - z) for at, z in real) < 2.5 and abs(got((150, 0)) - got((190, 0))) < 1
+              and np.shape(got(np.zeros((7, 3)))) == (7,), "an arm that sags with reach is understood, and close in isn't guessed lower")
+        spots, caught, lower = np.array(pick.SPOTS), 0, 0.0
+        for (x, y), z in real:
+            for typo in (-20, -10, 10, 20):
+                tables.add((x, y), 57, 57 - z + typo, f)
+                caught += not callable(why())
+                if callable(why()):         # not noticed: then it must not send the arm down into the table
+                    lower = max(lower, (got(spots) - why()(spots)).max())
+            tables.add((x, y), 57, 57 - z, f)
+        check(caught >= 19 and lower < 3, f"typos there are noticed too ({caught} of 20), and the rest never aim it "
+              f"more than {lower:.1f} mm lower")
+        more = ((157, 5), -5.2), ((281, -2), 19.4)
+        for (x, y), z in more:          # measured right after
+            tables.add((x, y), 57, 57 - z, f)
+        got = why()
+        check(callable(got) and max(abs(got(at) - z) for at, z in real + more) < 4 and 0 < got((220, 0)) < 6,
+              "and with two more places it sags steadily, from close in")
+        for places in (((160, 0), 0), ((238, 0), 5)), (((160, 0), -3), ((238, 0), 7)):
+            f.unlink()
+            for (x, y), z in real + places:
+                tables.add((x, y), 57, 57 - z, f)
+            check(callable(why()), f"so does {places[0][1]} mm at 160 and {places[1][1]} at 238")
+    for up in (9.0, 14.0):              # the table is this much higher than measured
+        b = Bench(table=up)
+        b.ready()
+        b.pick.start()
+        b.run(150, lambda p: p.state != "working")
+        check(b.arm.hit < 6, f"table {up:.0f} mm higher than measured: {b.arm.hit:.1f} N at most, \"{b.pick.note}\"")
+    b = Bench(cube=(170, 110))
+    b.ready()
+    way = b.pick._ways(np.array([200, 0]), 0.0, 0.0)[0]
+    q = b.pick.reach.at((200, 0), 40, way, OPEN)
+    b.driver.go(b.pick.reach.route(b.driver.goal, q)[1:])
+    b.run(12)
+    b.driver.go([b.pick.reach.at((200, 0), -8, way, OPEN)], pick.SLOW)
+    b.run(12)
+    up = b.driver.guard(b.driver.angles)
+    b.run(5)
+    check(b.arm.hit == 0 and up > 4 and abs(b.driver.guard(b.driver.angles) - up) < 1 and "too close to the table" in " ".join(b.said + [b.driver.note, b.pick.note]),
+          f"told to go through the table, it stops, and waits {up:.0f} mm above it")
+
+
+def sticky():
+    """Joints that stick more or less than usual mustn't feel like touching something."""
+    for much in (0.05, 0.2, 0.5):
+        b = Bench(sticky=much)
+        b.ready()
+        b.pick.start()
+        b.run(150, lambda p: p.state != "working")
+        check(b.pick.state == "ready", f"joints that stick by {much} N m: \"{b.pick.note}\"")
+
+
+def gentle():
+    """It must hold the cube lightly, all the way, and never squeeze hard, not even for a moment."""
+    for friction, mass in ((0.3, 0.010), (0.3, 0.020), (0.5, 0.010)):        # kg: printed at 20 % infill, solid
+        b = Bench(friction=friction, mass=mass)
+        b.ready()
+        b.pick.start()
+        b.run(60, lambda p: b.arm.m.actuator_forcerange[JAW, 1] < CLOSES * 0.0295)
+        b.arm.squeezed = 0.0
+        b.run(60, lambda p: p.doing.startswith("Carrying"))
+        first, loads = b.arm.squeezed, []
+        b.run(60, lambda p: loads.append(abs(b.driver.loads[JAW])) or p.doing.startswith("Setting"))
+        check(b.pick.state == "working" and first <= CLOSES + 0.1,
+              f"friction {friction}, {mass * 1000:.0f} g: grabs it with {first:.0f} % of the jaw's strength at most")
+        check(loads and max(loads) < HOLDING + 0.1, f"  carries it with {np.median(loads):.0f} %, {max(loads or [0]):.0f} % at most")
+        b.run(90, lambda p: p.state != "working")
+        check(b.pick.state == "ready", f"  \"{b.pick.note}\"")
+    b = Bench()
+    b.ready()
+    b.pick.start()
+    b.run(60, lambda p: p.doing.startswith("Carrying"))
+    b.arm.d.qpos[-7:-4] = 0.3, 0.3, 0.0126          # gone from between the fingers
+    b.run(60, lambda p: p.state != "working")
+    check("Dropped" in b.pick.note, f"it notices when the cube is gone: \"{b.pick.note}\"")
+    b, pick.HELD = Bench(), np.radians([40, 50])        # as if the jaw's angle meant something else
+    b.ready()
+    b.pick.start()
+    b.run(60, lambda p: p.state != "working")
+    b.run(5, lambda p: False)
+    pick.HELD = np.radians([14, 50])
+    check("Holding something" in b.pick.note and b.driver.angles[JAW] < np.radians(32) and abs(b.driver.loads[JAW]) > 5,
+          f"when it isn't sure, it doesn't let go: \"{b.pick.note}\"")
+    b.pick.go_back()
+    b.run(60, lambda p: p.state == "ready")
+    check(b.pick.state == "ready" and b.driver.met is None and b.arm.cube[1] < 13.5, "  B lets go of it and goes back")
+    aim = Aim(None, CV / "aim_2026-12-24.json")
+    right, middle = aim.miss((180, -100)), aim.miss((195, 0))
+    check(right[1] < -8 and abs(middle[1]) < 6, f"tries by eye count: on the right it aims {-right[1]:.0f} mm further right, "
+                                                 f"in the middle {-middle[1]:.0f}")
+
+
+def grabs():
+    """The first grab, with nothing measured yet, from all over and turned every way."""
+    ok, n, notes = 0, 0, []
+    for cube, turn in (((195, 0), 0), ((180, 70), 0.6), ((220, -30), 1.1), ((175, -40), 0.8), ((230, 40), 0.2),
+                       ((170, 110), 1.4)):
+        b = Bench(cube, turn)
+        b.ready()
+        b.pick.start()
+        b.run(120, lambda p: p.state != "working")
+        n += 1
+        ok += b.pick.state == "ready"
+        if b.pick.state != "ready":
+            notes.append((cube, turn, b.pick.note))
+    check(ok == n, f"first grab works from {ok} of {n} places {notes or ''}")
+
+
+def records():
+    """Every grab leaves pictures and joint readings behind, and nothing is written in between."""
+    with tempfile.TemporaryDirectory() as tmp:
+        b, r, picture = Bench(), pick.Recorder(tmp), np.zeros((60, 40, 3), np.uint8)
+        b.ready()
+        r(b.t, picture, b.pick, None)
+        check(not any(Path(tmp).iterdir()), "nothing is recorded before a grab")
+        b.pick.start()
+        b.run(20, lambda p: r(b.t, picture, p, None))
+        b.pick.stop()
+        b.run(3, lambda p: r(b.t, picture, p, None))
+        here = next(p for p in Path(tmp).iterdir() if p.is_dir())
+        rows = [json.loads(x) for x in (here / "joints.jsonl").read_text().splitlines()]
+        n = len(list(here.glob("*.jpg")))
+        check(r.file is None and n == len(rows) - 1 > 150 and rows[0]["start"]["cube_mm"],
+              f"a grab is recorded, {n} pictures with the joints for each")
+
+
+def stops():
+    b = Bench()
+    b.pick.start()
+    check(b.pick.state == "ready", f"nothing starts before the cube is seen: \"{b.pick.note}\"")
+    b.ready()
+    b.pick.start()
+    check(b.run(60, lambda p: p.doing.startswith("Carrying")), "it grabs it")
+    b.run(2)
+    b.pick.stop()
+    at = b.driver.angles.copy()
+    b.run(2)
+    check(b.pick.state == "stopped" and np.abs(b.driver.angles - at)[:JAW].max() < 0.03, "Space stops it where it is")
+    check(abs(b.driver.goal[JAW] - b.driver.angles[JAW]) < 0.05, "and it stops squeezing")
+    b.pick.start()
+    check(b.pick.state == "stopped", "it won't carry on until it has gone back")
+    b.pick.go_back()
+    check(b.run(60, lambda p: p.state == "ready") and np.abs(b.driver.angles - HOME)[:5].max() < 0.05, "B takes it back")
+
+    b = Bench()
+    b.ready()
+    b.pick.start()
+    b.run(60, lambda p: p.doing.startswith("Carrying"))
+    b.arm.jammed = PAN, b.driver.angles[PAN]
+    b.run(30, lambda p: p.state != "working")
+    check(b.pick.state == "stopped" and "in the arm's way" in b.pick.note, f"a blocked arm stops: \"{b.pick.note}\"")
+
+    b = Bench()
+    b.ready()
+    b.pick.start()
+    b.run(90, lambda p: p.doing.startswith("Squeezing"))
+    b.hidden = True
+    b.run(120, lambda p: p.state != "working")
+    check(b.pick.state == "stopped" and "can't see it" in b.pick.note and not b.pick.aim.tries, f"if the camera can't see it after: \"{b.pick.note}\"")
+
+
+def plain():
+    """G: grab it, set it down, and go back, without squeezing it again to measure."""
+    b = Bench()
+    b.ready()
+    spot = b.pick._next_spot(b.arm.cube[0])
+    b.pick.start(measure=False)
+    said = []
+    b.run(120, lambda p: said.append(p.doing) or p.state != "working")
+    off = np.hypot(*(b.arm.cube[0] - spot))
+    check(b.pick.state == "ready" and b.pick.note == "1 placed." and not b.pick.aim.tries, f'G: "{b.pick.note}" in {b.t:.0f} s')
+    check(not any("measure" in s for s in said) and off < 4 and b.arm.cube[1] < 14, f"no second squeeze, and it's {off:.1f} mm from its spot")
+    check(np.abs(b.driver.angles - HOME)[:5].max() < 0.05 and b.arm.hit == 0, "and it goes back, without touching the table")
+    b.ready()
+    b.pick.start(measure=False)
+    b.run(120, lambda p: p.state != "working")
+    check(b.pick.note == "2 placed.", f'and again: "{b.pick.note}"')
+
+
+def resting():
+    """A rest position chosen with R: B goes there, and so does it after a grab."""
+    aside = HOME.copy()
+    aside[PAN] += np.radians(15)
+    b = Bench()
+    b.ready()
+    b.pick.rest.pose = aside
+    b.pick.go_back()
+    check(b.run(40, lambda p: p.state == "ready") and np.abs(b.driver.angles - aside)[:5].max() < 0.05, "B goes to where it rests")
+    b = Bench()
+    b.ready()
+    b.pick.rest.pose = aside
+    b.pick.start()
+    b.run(5)
+    b.pick.stop()
+    b.pick.choose_rest()
+    check(b.driver.torque and "Press B" in b.pick.note, "R is refused until it has gone back")
+    b.pick.go_back()
+    check(b.run(60, lambda p: p.state == "ready") and np.abs(b.driver.angles - aside)[:5].max() < 0.05, "after a stop, B goes there too")
+    b.pick.choose_rest()
+    check(b.driver.torque and "Hold the arm" in b.pick.note, "then R warns before it goes limp")
+
+
+def misses():
+    b = Bench(sees=lambda xy: wrong(xy) + (0, 45))
+    b.ready()
+    b.pick.start()
+    b.run(120, lambda p: p.state != "working")
+    check(b.pick.state == "stopped" and "Missed" in b.pick.note, f"45 mm off: \"{b.pick.note}\"")
+    check(b.driver.angles[JAW] > OPEN - 0.2 and b.pick.reach.tip(b.driver.angles)[0][2] > 45, "and it's back up, jaw open")
+    b.pick.go_back()
+    check(b.run(60, lambda p: p.state == "ready"), "B takes it back")
+    # The fixed finger comes down right on the cube
+    b = Bench(turn=0.0)
+    b.ready()
+    cube, way = b.pick.cube, b.pick._ways(b.pick.cube.centre, b.pick.cube.along, 12.0)[0]
+    cube.centre = b.arm.cube[0] + 22 * np.array([np.cos(way), np.sin(way)]) - (5, 0)
+    start = b.arm.cube[0]
+    b.pick.start()
+    b.run(120, lambda p: p.state != "working")
+    check("touched something" in b.pick.note, f"landing on it: \"{b.pick.note}\"")
+    check(np.hypot(*(b.arm.cube[0] - start)) < 25, f"without shoving it far ({np.hypot(*(b.arm.cube[0] - start)):.0f} mm)")
+
+
+if __name__ == "__main__":
+    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, plain, resting, misses)}
+    for name in sys.argv[1:] or parts:
+        print(name)
+        parts[name]()
+    print(f"\n{len(fails)} FAILED" if fails else "\nAll good.")
+    sys.exit(1 if fails else 0)

@@ -4,6 +4,8 @@ One sync read gets every joint's position and load, and one sync write sends eve
 control loop can run at the sim's frame rate.
 """
 
+import time
+
 import numpy as np
 import scservo_sdk as scs
 from serial import SerialException
@@ -14,10 +16,12 @@ from joints import (ACCELERATION, GOAL_POSITION, GOAL_SPEED, NAMES, PRESENT_POSI
 
 # Torque limit while driving, % of the servo's max. Higher than first_move.py's, since driving
 # reaches out and carries things: the calcs put the shoulder at about 60 % with 200 g at full reach.
-# The gripper's is 1/3 of stall, the sim's sustained-load rule, so a squeeze can be held.
-TORQUE_PCT = {"pan": 40, "shoulder": 70, "elbow": 50, "wrist_flex": 40, "wrist_roll": 30, "gripper": 33}
+# The gripper's is low on purpose: plenty for small blocks, and the fixed finger split once at 33.
+TORQUE_PCT = {"pan": 40, "shoulder": 70, "elbow": 50, "wrist_flex": 40, "wrist_roll": 30, "gripper": 15}
 ACCEL = 30     # x 100 counts/s^2
 SPEED = 600    # counts/s, about 53 deg/s: a little over the jog speed, so it doesn't limit jogging
+EASE = 115     # counts/s, about 10 deg/s: for a joint that rests past its limit when the motors come on
+EASE_FOR = 4.0 # s: the longest to wait for that
 
 
 class RealArm:
@@ -83,11 +87,26 @@ class RealArm:
         return all(self.bus.read1(sid, TORQUE) == 1 for sid in self.ids)
 
     def hold(self):
-        """Hold where it is now: every goal = present position, then torque on. Safe any time."""
-        for sid in self.ids:
-            self.bus.write2(sid, GOAL_POSITION, self.bus.position(sid))
-        for sid in self.ids:
-            self.bus.torque(sid, True)
+        """Hold where it is now: every goal = present position, then torque on. Safe any time.
+        A limp arm can fold past a limit (the elbow rests at 105 deg, its limit is 98). Such a joint is
+        brought back to its limit slowly, before this returns."""
+        ease = {}
+        for sid, j in zip(self.ids, self.j):
+            now = self.bus.position(sid)
+            goal = min(max(now, j["min"]), j["max"])
+            if goal != now:
+                ease[sid] = goal
+                self.bus.write2(sid, GOAL_SPEED, EASE)
+            self.bus.write2(sid, GOAL_POSITION, goal)
+        try:
+            for sid in self.ids:
+                self.bus.torque(sid, True)
+            end = time.monotonic() + EASE_FOR
+            while any(abs(self.bus.position(sid) - goal) > 12 for sid, goal in ease.items()) and time.monotonic() < end:
+                time.sleep(0.02)
+        finally:
+            for sid in ease:
+                self.bus.write2(sid, GOAL_SPEED, SPEED)
 
     def release(self):
         for sid in self.ids:
