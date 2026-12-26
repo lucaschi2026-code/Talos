@@ -8,6 +8,7 @@ x forward, y to the arm's left, from the pan axis.
 | --- | --- | --- |
 | `see_markers.py` | Live picture with the markers, a 100 mm grid and the creeper | No |
 | `pick.py --port COM3` | Grabs the green cube, sets it down on the next spot, and measures the miss | Yes, on a key |
+| `sort_blocks.py --port COM3` | Tells cubes, bars and cylinders in green and orange apart, and drops the ones you want in a box | Yes, on a key |
 | `aim_test.py --port COM3` | Hovers over the green cube; nudge it to exactly above, Enter saves the miss | Yes, on a key |
 | `touch_markers.py` | Finds the markers by touching each with the gripper, by hand | No, motors off |
 | `test_*.py` | Checks for the above. No phone or arm needed | No |
@@ -20,7 +21,7 @@ aim test's results; `aim_2026-12-24.json` has the ones from before the new gripp
 
 ## What may move
 
-- Every program that moves the arm (`pick.py`, `aim_test.py`, `control/drive_real.py`) first asks whether the
+- Every program that moves the arm (`pick.py`, `sort_blocks.py`, `aim_test.py`, `control/drive_real.py`) first asks whether the
   saved rest position is the one you want, and lets you pick a new one by hand (`ask_rest.py`, `rest.json`).
 - Free to move: the phone and tripod (worked out again from every picture), the creeper, the arm's joints.
 - Must stay: the 4 markers and the arm's base, relative to each other. A moved marker shows up as a
@@ -71,7 +72,10 @@ To do, in this order (2026-12-24):
       Yes: 8 of 8, no misses, no touching the table. The camera is 2 to 13 mm off; knowing the other spots, the arm
       aims within 1 to 8 mm of the middle, and the jaw has 12 mm of room. G no longer measures, only A does
 - [x] Placing where asked: click a spot in `pick.py`, then G. On the real arm: 5 of 5, 2 to 10 mm from the click
-- [ ] Telling objects and colours apart: the bar, the cylinder, the orange blocks
+- [x] Telling objects and colours apart, and into a box (`sort_blocks.py`). On the real arm (2026-12-26): all 6 blocks told
+      apart, also a lying cylinder and a standing bar, and 6 of 6 in the box in one go, 16 to 29 cm out. The run before
+      that got 5 of 6. Not tried yet: further out than 30 cm (in simulation most work, but bars and lying cylinders may have
+      to be turned), and moving aside to look after a miss
 - [ ] The creeper. Then reinforcement learning
 
 `drive_real.py` keeps the whole arm off the table, not just the fingers. Until the table is measured that's 21 mm up

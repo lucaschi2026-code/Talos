@@ -40,7 +40,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "control"))
-from aim_test import AGREE, LOST, SEEN, SEEN_FOR, Driver, draw_cube, lines, the_cube  # noqa: E402
+from aim_test import AGREE, CLEAR, LOST, SEEN, SEEN_FOR, Driver, draw_cube, lines, the_cube  # noqa: E402
 from ask_rest import ask_rest  # noqa: E402
 from bus import BusError  # noqa: E402
 from find_blocks import SHAPES, find_blocks, placed  # noqa: E402
@@ -153,6 +153,8 @@ class Pick:
         self.recent, self.cube, self.camera = deque(), None, None
         self.state, self.job, self.doing, self.note = "ready", None, "", ""      # ready, working, stopped
         self.home, self.sag, self.done, self.now = None, np.zeros(3), 0, 0.0
+        self.touch, self.sag_most, self.slipped = TOUCH, SAG_MOST, SLIPPED
+        self.floor = 0.0                        # mm above the table that heights count from
         self.target = None                      # where the user clicked, as the camera sees it, mm
         self.log = lambda text: None            # what it feels, for working out what went wrong
 
@@ -269,20 +271,27 @@ class Pick:
     def tick(self):
         """Follow the driver, and take the job a step further."""
         d = self.driver
-        if d.note:
+        if d.note and not self._carry_on(d.note):
             self.note, d.note = d.note, ""
             if self.state == "working":
                 self.state, self.job = "stopped", None
         if self.job is None:
             return
         try:
-            next(self.job)
+            self._step()
         except StopIteration:
             self.state, self.job, self.doing = "ready", None, ""
         except (Trouble, Unsure, CantReach) as e:
             self.stop(str(e))
             if isinstance(e, Unsure):
                 self.driver.grip(e.met, HOLDING)        # stopping eases the jaw off; this keeps it holding
+
+    def _step(self):
+        next(self.job)
+
+    def _carry_on(self, note):
+        """Whether the job can deal with what the driver says itself."""
+        return False
 
     def headline(self):
         """(what to do now, colour)"""
@@ -315,11 +324,11 @@ class Pick:
 
     def _pose(self, xy, height, opens, jaw):
         """Fingertips at xy, `height` mm above the table there, allowing for the sag found so far."""
-        return self.reach.at(np.asarray(xy) + self.sag[:2], self.table(xy) + height + self.sag[2], opens, jaw)
+        return self.reach.at(np.asarray(xy) + self.sag[:2], self.table(xy) + self.floor + height + self.sag[2], opens, jaw)
 
     def _short(self, xy, height):
         """How far the joints say the fingertips are from there, mm."""
-        return np.array([*xy, self.table(xy) + height]) - self.reach.tip(self.driver.angles)[0]
+        return np.array([*xy, self.table(xy) + self.floor + height]) - self.reach.tip(self.driver.angles)[0]
 
     def _travel(self, goal):
         """Straight there if that stays up high, or folded up and round."""
@@ -333,7 +342,7 @@ class Pick:
         yield from self._travel(self._pose(xy, height, opens, jaw))
         for _ in range(trims):
             short = self._short(xy, height)
-            if np.abs(short).max() < TRIM_TO or np.abs(self.sag + short).max() > SAG_MOST:
+            if np.abs(short).max() < TRIM_TO or np.abs(self.sag + short).max() > self.sag_most:
                 break
             self.sag = self.sag + short
             yield from self._move([self._pose(xy, height, opens, jaw)], SLOW)
@@ -345,18 +354,21 @@ class Pick:
         # The joints stick a little, so they settle higher coming down than they did going up while
         # hovering. Nothing can be touching yet, so what's off here is that, and gets made up for.
         short = self._short(xy, NEAR)
-        if np.abs(self.sag + short).max() < SAG_MOST:
+        if np.abs(self.sag + short).max() < self.sag_most:
             self.sag, short = self.sag + short, np.zeros(3)
         was, stuck = NEAR - self._short(xy, NEAR)[2], 0
         for h in np.append(np.arange(NEAR - STEP, low, -STEP), low):
             yield from self._move([self._pose(xy, h, opens, jaw)], SLOW)
             now = h - self._short(xy, h)[2]
             # One step that goes nowhere can be a sticky joint. Two in a row is something in the way
-            stuck = stuck + 1 if now - h + short[2] > TOUCH and was - now < STUCK else 0
+            stuck = stuck + 1 if now - h + short[2] > self.touch and was - now < STUCK else 0
             if stuck == 2:
                 self.log(f"touching something {now:.1f} mm up")
                 return now, True
             was = now
+            if h > low and now < low + 0.5:         # it sagged on the way and is there already
+                self.sag = self.sag + (0, 0, h - low)
+                break
         if settle:
             yield from self._settle_at(xy, low, opens, jaw)
         return low, False
@@ -365,7 +377,7 @@ class Pick:
         """Near the table the joints sag and stick differently than up high: put the fingertips right where they belong."""
         for _ in range(3):
             short = self._short(xy, height)
-            if abs(short[2]) < 1.5 or np.abs(self.sag + short).max() > SAG_MOST:
+            if abs(short[2]) < 1.5 or np.abs(self.sag + short).max() > self.sag_most:
                 break
             self.sag = self.sag + 0.6 * short       # not all at once: a sticky joint lets go with a jump
             yield from self._move([self._pose(xy, height, opens, jaw)], SLOW)
@@ -378,12 +390,16 @@ class Pick:
         self.doing = "Going back"
         self.reach.place_thing((5000, 5000), 0)
         self.sag = np.zeros(3)
-        if self.driver.met is not None:         # still holding something: open right there, gently, before leaving
+        yield from self._drop_it()
+        yield from self._move(self.reach.route(self.driver.goal, self.home)[1:])
+
+    def _drop_it(self):
+        """If it's still holding something: open right there, gently, before leaving."""
+        if self.driver.met is not None:
             self.driver.grip(None, OPENS)
             q = self.driver.goal.copy()
             q[JAW] = OPEN
             yield from self._move([q], OPENING / 2)
-        yield from self._move(self.reach.route(self.driver.goal, self.home)[1:])
 
     # ------------------------------------------------------------------ the job
 
@@ -407,8 +423,8 @@ class Pick:
         """Where the fingertips go so the fixed finger is `room` mm short of a cube centred at `at`."""
         return np.asarray(at) - unit(opens) * (SIDE / 2 - FACE + room)
 
-    def _squeeze(self, at, opens, room):
-        """Come down round the cube and close on it. Returns (where the fingertips went, the height there)."""
+    def _squeeze(self, at, opens, room, again=1):
+        """Come down round the cube and close on it. again: how often it may try a little lower. Returns (where the fingertips went, the height there)."""
         xy = self._beside(at, opens, room)
         self.reach.place_thing(at, opens)
         yield from self._hover(xy, opens, OPEN)
@@ -419,7 +435,11 @@ class Pick:
             raise Trouble(f"A finger touched something {height:.0f} mm up, so it went back up. If that wasn't the cube, "
                           "measure the table again before the next try.")
         met = yield from self._close(xy, opens, height)
-        if met < EMPTY:                         # it may have slid over the cube's top: once more, a little lower
+        while met < EMPTY and again:            # it may have slid over the cube's top: once more, a little lower
+            again -= 1
+            guard = self.driver.guard
+            if guard and guard(self.driver.angles) < CLEAR + LOW - LOWER:      # no room left to go lower
+                break
             self.log("closed on nothing, trying again lower")
             self.driver.grip(None, OPENS)
             yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING)
@@ -465,7 +485,7 @@ class Pick:
     def _holding(self):
         """Is the cube still between the fingers? Without it the jaw closes further."""
         d = self.driver
-        return d.met is not None and HELD[0] < d.angles[JAW] < HELD[1] and d.angles[JAW] > d.met - SLIPPED
+        return d.met is not None and HELD[0] < d.angles[JAW] < HELD[1] and d.angles[JAW] > d.met - self.slipped
 
     def _against(self):
         """With the cube held: (the direction it's squeezed along, where its middle is along that)."""
