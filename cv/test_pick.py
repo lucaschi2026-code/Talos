@@ -418,6 +418,39 @@ def plain():
     check(b.pick.note == "2 placed.", f'and again: "{b.pick.note}"')
 
 
+def clicks():
+    """Click where it goes, then G."""
+    b = Bench()
+    b.ready()
+    before = b.driver.goal.copy()
+    b.pick.put_at((160, 100))
+    b.run(1)
+    check(b.pick.state == "ready" and np.allclose(b.driver.goal, before) and b.pick.target is not None, "a click only marks it")
+    for at, word in (((330, 0), "Too far"), ((60, 40), "Too close"), ((-120, 150), "camera")):
+        b.pick.put_at(at)
+        check(b.pick.target is None and word in b.pick.note, f'{at}: "{b.pick.note}"')
+    b.pick.put_at(b.pick.cube.centre + (2, 0))
+    b.pick.start(measure=False)
+    check(b.pick.state == "ready" and "already there" in b.pick.note, f'on the cube: "{b.pick.note}"')
+    # What the aim test and the 8 spots taught it, as if this camera were off the same way everywhere
+    know = [dict(camera_mm=wrong(np.array(s)).tolist(), arm_mm=list(s)) for s in SPOTS]
+    for at in ((165, 95), (225, -60), (195, 25)):
+        b = Bench()
+        b.pick.aim.tries = list(know)
+        b.ready()
+        b.pick.put_at(at)
+        check(b.pick.target is not None, f"{at} can be clicked")
+        b.pick.start(measure=False)
+        b.run(5)
+        b.pick.put_at((150, 50))
+        check(np.allclose(b.pick.target, at), "  a click while it's moving changes nothing")
+        b.run(120, lambda p: p.state != "working")
+        off = np.hypot(*(wrong(b.arm.cube[0]) - at))
+        check(b.pick.state == "ready" and off < 6 and b.pick.target is None and "from where you clicked" in b.pick.note,
+              f'  {off:.1f} mm off: "{b.pick.note}"')
+        check(b.arm.hit == 0 and b.arm.cube[1] < 14, "  flat on the table, and no finger touched it")
+
+
 def resting():
     """A rest position chosen with R: B goes there, and so does it after a grab."""
     aside = HOME.copy()
@@ -463,7 +496,7 @@ def misses():
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, plain, resting, misses)}
+    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, plain, clicks, resting, misses)}
     for name in sys.argv[1:] or parts:
         print(name)
         parts[name]()

@@ -1,6 +1,7 @@
 """Where the arm rests between moves: you put it there by hand once, and it's kept in rest.json.
 
-The R key, in aim_test.py and pick.py. Pressed with the motors on it asks you to hold the arm, then goes
+Every program that moves the arm asks about it as it starts (ask_rest.py). The R key in aim_test.py and
+pick.py changes it later: pressed with the motors on it asks you to hold the arm, then goes
 limp; pressed again, wherever you hold the arm is its rest position from then on.
 """
 
@@ -17,7 +18,22 @@ REST = Path(__file__).resolve().with_name("rest.json")
 THERE = np.radians(3)       # no joint further off than this: it's already resting
 SURE = 10                   # s: the second press counts only this soon after the warning
 HOLD = "Hold the arm, then press R again: it goes limp so you can move it."
+LIMP_SPARE = np.radians(25)     # a limp arm folds past its limits (the elbow by 7 deg), and RealArm.hold() eases it
+                                # back. Further than this it can't go, so the reading itself must be wrong
+PAST = (("base", "turned too far right", "turned too far left"),      # joint, past its low limit, past its high one
+        ("shoulder", "leaning too far back", "leaning too far forward"),
+        ("elbow", "too straight", "bent too far"), ("wrist", "bent too far up", "bent too far down"),
+        ("wrist roll", "turned too far", "turned too far"))
 PLACE = "Put the arm where it should rest, out of the camera's view. Hold it there and press R."
+
+
+def past_limit(angles, low, high):
+    """What to tell the user if a joint reads further past its limit than it can go, or None."""
+    for (name, under, over), q, a, b in zip(PAST, angles, low, high):
+        by = max(a - q, q - b)
+        if by > LIMP_SPARE:
+            return f"The {name} is {under if q < a else over}, by {np.degrees(by):.0f} deg. It can't really go that far, so its zero is off."
+    return None
 
 
 class Rest:
@@ -30,6 +46,21 @@ class Rest:
     def away(self, angles):
         """Is there a rest position, and is the arm somewhere else?"""
         return self.pose is not None and np.abs(np.asarray(angles) - self.pose)[:5].max() > THERE
+
+    @staticmethod
+    def touches(reach, q):
+        """What the arm touches there, or None. The cube can move, so it doesn't count."""
+        reach.place_thing((5000, 5000), 0)
+        depth, what = reach.touching(q)
+        return " and the ".join(sorted(what)) if depth > TOUCHING else None
+
+    def save(self, q):
+        self.pose = np.array(q, float)
+        if self.path:
+            Path(self.path).write_text(json.dumps(dict(
+                about="Where the arm goes back to after each move. The programs ask about it as they start",
+                joints_deg=[round(float(v), 2) for v in np.degrees(self.pose)],
+                time=datetime.now().isoformat(timespec="seconds")), indent=2) + "\n")
 
     def press(self, driver, reach, wrong):
         """The R key. Returns what to tell the user. `wrong` is the check before the motors come on."""
@@ -48,14 +79,8 @@ class Rest:
         if not driver.torque:
             return driver.note
         self.choosing = False
-        reach.place_thing((5000, 5000), 0)      # the cube can move: only the table, the phone and the arm itself count
-        depth, what = reach.touching(driver.goal)
-        if depth > TOUCHING:
-            return f"Not saved: there it touches the {' and the '.join(sorted(what))}. Press R twice to move it."
-        self.pose = driver.goal.copy()
-        if self.path:
-            Path(self.path).write_text(json.dumps(dict(
-                about="Where the arm goes back to after each move. Set with the R key in aim_test.py or pick.py",
-                joints_deg=[round(float(v), 2) for v in np.degrees(self.pose)],
-                time=datetime.now().isoformat(timespec="seconds")), indent=2) + "\n")
+        hits = self.touches(reach, driver.goal)
+        if hits:
+            return f"Not saved: there it touches the {hits}. Press R twice to move it."
+        self.save(driver.goal)
         return "Rest position saved. Let go slowly. It comes back here after every move."
