@@ -94,7 +94,8 @@ def screen_room():
 
 
 def draw(img, finder, found, table, mouse=None, room=SHOWN, thing=None, name="creeper", mark=draw_creeper):
-    """The whole picture, scaled to fit in `room`, with everything drawn on it. mark draws the thing found."""
+    """The whole picture, scaled to fit in `room`, with everything drawn on it. mark draws the thing found.
+    name=None: say nothing about a thing."""
     scale = min(1.0, room[0] / img.shape[1], room[1] / img.shape[0])
     out = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else img.copy()
     if table is not None:
@@ -114,7 +115,7 @@ def draw(img, finder, found, table, mouse=None, room=SHOWN, thing=None, name="cr
         mark(out, thing, table, img.shape, scale)
     text, good = summary(finder, found, table)
     write(out, text, (15, 35), GREEN if good else YELLOW)
-    if table is not None:
+    if table is not None and name:
         write(out, f"{name}: {where(*thing.grip)}" if thing else f"no {name}", (15, out.shape[0] - 50),
               GREEN if thing else YELLOW)
     if table is not None and mouse is not None:

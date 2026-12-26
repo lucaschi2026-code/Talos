@@ -1,8 +1,9 @@
 """Find the printed blocks (cv/blocks) on the table: which one, where its middle is, which way it's turned.
 
-Their sizes are known, so each green patch is matched with what a cube, a bar and a cylinder would
+Their sizes are known, so each green or orange patch is matched with what a cube, a bar and a cylinder would
 look like from where the camera is: the block's base, plus its top pushed away from the camera
-because it's 25 mm nearer. The place, turn and shape that overlap the patch best win.
+because it's nearer. The place, turn and shape that overlap the patch best win. A cylinder may also lie on its
+round side, and a bar may stand on its end.
 """
 
 from dataclasses import dataclass
@@ -10,15 +11,35 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from find_object import GREEN, SCALE, camera_position, lifted, lower, straight_down
+from find_object import SCALE, camera_position, lifted, lower, straight_down
 
-HEIGHT = 25.0                   # mm: all of them
-ROUND = np.linspace(0, 2 * np.pi, 33)[:-1]
-SHAPES = {                      # corners in mm from the middle, and how far it can turn before it looks the same
-    "cube": (np.array([(12.5, 12.5), (-12.5, 12.5), (-12.5, -12.5), (12.5, -12.5)]), np.pi / 2),
-    "bar": (np.array([(25, 12.5), (-25, 12.5), (-25, -12.5), (25, -12.5)]), np.pi),
-    "cylinder": (12.5 * np.column_stack([np.cos(ROUND), np.sin(ROUND)]), 0.0),
+HEIGHT = 25.0                   # mm: all of them, but for a standing bar
+COLOURS = {                     # hue, saturation, value. The table's hue is 11 to 33 and its saturation stays under 110
+    "green": ((42, 70, 50), (85, 255, 255)),    # paler than the creeper's: glare washes out the side towards the camera
+    "orange": ((2, 130, 70), (22, 255, 255)),
 }
+ROUND = np.linspace(0, 2 * np.pi, 33)[:-1]
+SQUARE = np.array([(12.5, 12.5), (-12.5, 12.5), (-12.5, -12.5), (12.5, -12.5)])
+CIRCLE = 12.5 * np.column_stack([np.cos(ROUND), np.sin(ROUND)])
+SHAPES = {                      # corners in mm from the middle, and how far it can turn before it looks the same
+    "cube": (SQUARE, np.pi / 2),
+    "bar": (SQUARE * (2, 1), np.pi),
+    "cylinder": (CIRCLE, 0.0),
+    "lying cylinder": (SQUARE, np.pi),          # turned by which way its flat ends face
+    "standing bar": (SQUARE, np.pi / 2),
+}
+TALL = {"standing bar": 50.0}   # mm, for the ones that aren't HEIGHT
+
+
+def solid(kind):
+    """Its outermost points: mm from the middle of its base, and up."""
+    if kind == "lying cylinder":
+        return np.vstack([np.column_stack([np.full(len(CIRCLE), x), CIRCLE[:, 0], CIRCLE[:, 1] + 12.5]) for x in (-12.5, 12.5)])
+    flat = SHAPES[kind][0]
+    return np.vstack([np.column_stack([flat, np.full(len(flat), z)]) for z in (0.0, TALL.get(kind, HEIGHT))])
+
+
+SOLIDS = {kind: solid(kind) for kind in SHAPES}
 PATCH = (400, 3000)             # mm2: anything smaller or bigger isn't one block
 ALIKE = 0.85                    # overlap over total area. Less than this and it isn't a block
 
@@ -29,7 +50,17 @@ class Block:
     centre: np.ndarray          # mm in the arm's frame: x forward, y left
     along: float                # rad from forward towards left: a bar's length, or one side of a cube
     fit: float                  # how well it matches, 0 to 1
-    outline: np.ndarray         # the green patch as seen, on the table plane, mm
+    outline: np.ndarray         # the patch as seen, on the table plane, mm
+    colour: str = "green"
+
+    @property
+    def name(self):
+        *how, shape = self.kind.split()         # "lying orange cylinder"
+        return " ".join([*how, self.colour, shape])
+
+    @property
+    def height(self):
+        return TALL.get(self.kind, HEIGHT)
 
     @property
     def grip(self):
@@ -45,18 +76,19 @@ def placed(shape, centre, turn):
     return shape @ np.array([[c, s], [-s, c]]) + centre
 
 
-def silhouette(shape, centre, turn, camera):
+def silhouette(kind, centre, turn, camera):
     """What the camera sees of a block, on the table plane, mm."""
-    base = placed(shape, centre, turn)
-    return cv2.convexHull(np.vstack([base, lifted(base, HEIGHT, camera)]).astype(np.float32))
+    points = SOLIDS[kind]
+    flat, up = placed(points[:, :2], centre, turn), points[:, 2:]
+    return cv2.convexHull((flat + (flat - camera[:2]) * up / (camera[2] - up)).astype(np.float32))
 
 
 def match(patch, area, kind, start, camera):
     """(overlap, centre, turn) of the best place for this shape."""
-    shape, same = SHAPES[kind]
+    same = SHAPES[kind][1]
 
     def overlap(at):
-        guess = silhouette(shape, at[:2], at[2], camera)
+        guess = silhouette(kind, at[:2], at[2], camera)
         both = cv2.intersectConvexConvex(patch, guess)[0]
         return both / (area + cv2.contourArea(guess) - both)
 
@@ -72,15 +104,31 @@ def match(patch, area, kind, start, camera):
     return best, at[:2], float(at[2] % same) if same else 0.0
 
 
-def find_blocks(picture, table):
-    """Every green block in the pick area. `table` is from MarkerFinder.fit."""
+def find_blocks(picture, table, colours=("green",), skip=None, unclear=None):
+    """Every block of these colours in the pick area. `table` is from MarkerFinder.fit.
+
+    skip: corners of a place not to look, mm on the table plane, like the box. unclear: a list that gets the colour of
+    every patch that's big enough for a block but doesn't look like one, such as two blocks touching.
+    """
     view, M = straight_down(picture, table)
-    mask = cv2.inRange(cv2.cvtColor(view, cv2.COLOR_BGR2HSV), *(np.array(v, np.uint8) for v in GREEN))
+    hsv, camera, blocks = cv2.cvtColor(view, cv2.COLOR_BGR2HSV), camera_position(table, picture.shape), []
+    if skip is not None:
+        px = np.column_stack([skip, np.ones(len(skip))]) @ M.T
+        cv2.fillConvexPoly(hsv, cv2.convexHull(px[:, :2].round().astype(np.int32)), (0, 0, 0))
+    for colour in colours:
+        blocks += _of_one_colour(hsv, M, camera, colour, unclear if unclear is not None else [])
+    return blocks
+
+
+def _of_one_colour(hsv, M, camera, colour, unclear):
+    mask, blocks = cv2.inRange(hsv, *(np.array(v, np.uint8) for v in COLOURS[colour])), []
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-    camera, blocks = camera_position(table, picture.shape), []
     for outline in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
-        if not PATCH[0] < cv2.contourArea(outline) / SCALE ** 2 < PATCH[1]:
+        size = cv2.contourArea(outline) / SCALE ** 2
+        if not PATCH[0] < size < PATCH[1]:
+            if PATCH[1] <= size < 4 * PATCH[1]:
+                unclear.append(colour)
             continue
         px = outline.reshape(-1, 2)
         if px.min() <= 0 or px[:, 0].max() >= mask.shape[1] - 1 or px[:, 1].max() >= mask.shape[0] - 1:
@@ -92,5 +140,7 @@ def find_blocks(picture, table):
         kind, (fit, centre, along) = max(((k, match(patch, cv2.contourArea(patch), k, start, camera)) for k in SHAPES),
                                          key=lambda found: found[1][0])
         if fit >= ALIKE:
-            blocks.append(Block(kind, centre, along, fit, seen))
+            blocks.append(Block(kind, centre, along, fit, seen, colour))
+        else:
+            unclear.append(colour)
     return blocks

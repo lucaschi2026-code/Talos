@@ -67,6 +67,26 @@ class Fingertip:
         if len(self.parts) != 2:
             raise SystemExit("The sim model's finger and jaw shapes weren't found: was sim/model rebuilt?")
 
+    def ends(self, angles):
+        """How high the lowest point of each finger is, mm. Leaning, one can be well above the other."""
+        self.d.qpos[:] = 0
+        self.d.qpos[self.adr] = angles
+        mujoco.mj_kinematics(self.m, self.d)
+        return [float((p @ self.d.geom_xmat[g].reshape(3, 3).T + self.d.geom_xpos[g])[:, 2].min()) * 1000 for g, p in self.parts]
+
+    def hides(self, angles, camera, points):
+        """Is the arm between the camera and any of these points? All in mm. Its base doesn't count, nor do its cables."""
+        self.d.qpos[:] = 0
+        self.d.qpos[self.adr] = angles
+        mujoco.mj_forward(self.m, self.d)
+        camera, hit = np.asarray(camera, float) / 1000, np.zeros(1, np.int32)
+        for p in points:
+            ray = np.asarray(p, float) / 1000 - camera
+            far = np.linalg.norm(ray)
+            if 0 <= mujoco.mj_ray(self.m, self.d, camera, ray / far, None, 0, -1, hit) < far - 0.002:
+                return True
+        return False
+
     def __call__(self, angles):
         """(middle of the lowest edge in mm, lean from straight down in degrees)."""
         self.d.qpos[:] = 0

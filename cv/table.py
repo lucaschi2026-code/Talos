@@ -92,4 +92,8 @@ def measured(path=TABLE):
         where = " or ".join(f"{at[k, 0]:.0f} forward, {abs(at[k, 1]):.0f} {'left' if at[k, 1] >= 0 else 'right'}"
                             for k in np.flatnonzero(np.array(without) <= min(without) + 1))
         raise NotMeasured(f"The table's measurements don't fit together: one is wrong. Measure again at {where} (mm).")
-    return lambda xy: shape(np.asarray(xy, float)[..., :2]) @ w
+
+    def height(xy):
+        return shape(np.asarray(xy, float)[..., :2]) @ w
+    height.out = float(np.hypot(*at.T).max())       # mm of reach: further out than this it's a guess
+    return height

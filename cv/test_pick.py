@@ -45,7 +45,8 @@ def check(ok, what):
 class SimArm:
     """RealArm's methods, on the sim's physics. Soft joints, so it sags a few mm like the real one."""
 
-    def __init__(self, cube, turn=0.0, table=0.0, friction=0.3, soft=25.0, sticky=STICKY, creep=False, mass=0.010):
+    def __init__(self, cube, turn=0.0, table=0.0, friction=0.3, soft=25.0, sticky=STICKY, creep=False, mass=0.010, more=None):
+        """more(spec): adds other things to the table."""
         spec = mujoco.MjSpec.from_file(str(SIM_MODEL))
         body = spec.worldbody.add_body(name="cube", pos=[cube[0] / 1000, cube[1] / 1000, table / 1000 + 0.0126],
                                        quat=[np.cos(turn / 2), 0, 0, np.sin(turn / 2)])
@@ -54,6 +55,8 @@ class SimArm:
                       condim=4, friction=[friction, 0.005, 0.0001], priority=1,
                       solref=[0.003, 1], solimp=[0.98, 0.999, 0.0005, 0.5, 2])     # hard: the squeeze is 50x its weight
         spec.geom("table").pos[2] = table / 1000
+        if more:
+            more(spec)
         spec.option.timestep = 0.001
         if not creep:           # without this, MuJoCo lets a held thing slide slowly even where friction holds it
             spec.option.noslip_iterations = 5
@@ -67,7 +70,8 @@ class SimArm:
         self.low, self.high = LIMITS.T
         self.d.qpos[self.adr] = self.d.ctrl[:6] = HOME
         self.on, self.jammed, self.squeezed = True, None, 0.0
-        self.hit, self.table_geom, self.cube_body = 0.0, m.geom("table").id, m.body("cube").id
+        self.hit, self.table_geom = 0.0, m.geom("table").id
+        self.loose = {0, *m.jnt_bodyid[m.jnt_type == mujoco.mjtJoint.mjJNT_FREE]}      # what may lie on the table
         mujoco.mj_forward(m, self.d)
 
     def read(self):
@@ -79,7 +83,7 @@ class SimArm:
             pair = list(self.d.contact[i].geom)
             if self.table_geom in pair:
                 pair.remove(self.table_geom)
-                if self.m.geom_bodyid[pair[0]] not in (0, self.cube_body):
+                if self.m.geom_bodyid[pair[0]] not in self.loose:
                     f = np.zeros(6)
                     mujoco.mj_contactForce(self.m, self.d, i, f)
                     self.hit = max(self.hit, f[0])

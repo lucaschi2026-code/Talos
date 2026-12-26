@@ -2,7 +2,8 @@
 
 Works in the arm's frame like the rest of cv/: mm, x forward, y left, z up from the table. The arm's
 shapes come from the sim model, with two things added that it mustn't touch: a box over the object
-and the phone with the pole it stands on. Never talks to the arm.
+and the phone with the pole it stands on. For sort_blocks.py there's also the box
+to drop things in, the other blocks on the table, and the block in the jaw. Never talks to the arm.
 
 The gripper points as straight down as it can. The wrist flex stops at 93 deg, so more than about
 50 mm up, or far out, it has to lean outwards a little; `over` uses the least lean that works.
@@ -25,12 +26,18 @@ CREEPER_BOX = (50, 26, 45)      # mm: half length, half width, height. It's 85 x
 CUBE_BOX = (20, 20, 28)         # mm: the 25 mm cube with 7 mm spare round it and 3 above
 PHONE_BOX = (100, 100, 60)      # mm: half x, half y, half height. The phone hangs over the table, 560 mm up: below it
                                 # there's only air
+OTHERS = {"cube": (17, 17, 28), "bar": (30, 17, 28), "standing bar": (17, 17, 53)}  # mm, like CUBE_BOX: blocks to stay off, 4.5 mm spare round them
+HELD = {"cube": (14, 14.5, 14), "bar": (14, 27, 14), "standing bar": (27, 14.5, 14)}   # mm: half height, half length,
+                                # half width of what's in the jaw
+HELD_DOWN = {"standing bar": 12.5}      # mm: how far its middle is below the fingertips. It's held near its top
+HELD_AT = 12.0                  # mm from the fixed finger's side of the fingertips to its middle
+MOST = {"cube": 8, "bar": 4, "standing bar": 4}    # blocks it can keep off at once
 POLE_BOX = (70, 60, 700)        # mm, the same: the tripod's pole, which stands beyond the phone, off the table's edge
 POLE_BACK = 170                 # mm: how far beyond, from the picture of 2026-12-25
 SAMPLE = np.radians(1.5)        # a path is checked every time a joint has moved this far
 INSIDE = np.radians(1)          # stay this far inside the joint limits
 TOUCHING = 1e-4                 # m
-MAX_LEAN = 25                   # deg off straight down
+MAX_LEAN = 25                   # deg off straight down, unless told otherwise
 
 
 def wrap(a):
@@ -42,9 +49,11 @@ class CantReach(Exception):
 
 
 class Reach:
-    def __init__(self, low=None, high=None, path=SIM_MODEL, thing="creeper", box=CREEPER_BOX):
-        """low, high: the real servos' limits in rad, if they're tighter than the sim's. thing: what's on the table."""
-        self.thing = thing
+    def __init__(self, low=None, high=None, path=SIM_MODEL, thing="creeper", box=CREEPER_BOX, tray=None, lean=MAX_LEAN):
+        """low, high: the real servos' limits in rad, if they're tighter than the sim's. thing: what's on the table.
+        tray: (half length, half width, height) of the box to drop things in, mm, if there is one.
+        lean: how far the gripper may lean outwards, deg."""
+        self.thing, self.lean = thing, lean
         spec = mujoco.MjSpec.from_file(str(path))
         a, b, h = box
         for name, z, parts in ((thing, h / 2, [((a, b, h / 2), 0)]),
@@ -52,13 +61,24 @@ class Reach:
             body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, z / 1000])
             for half, back in parts:
                 body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[v / 1000 for v in half], pos=[0, back / 1000, 0],
-                              contype=0, conaffinity=9)     # touches the arm (1) and the gripper (8)
+                              contype=0, conaffinity=25)    # touches the arm (1), the gripper (8), what it holds (16)
+        around = [(f"{kind} {i}", OTHERS[kind]) for kind in OTHERS for i in range(MOST[kind])]
+        for name, (a, b, h) in around + ([("box", tray)] if tray else []):
+            body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, h / 2000])
+            body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[a / 1000, b / 1000, h / 2000], contype=0, conaffinity=25)
+        gripper = spec.body("gripper_link")
+        tip = spec.site("tip").pos
+        for kind, half in HELD.items():
+            gripper.add_geom(name=f"held {kind}", type=mujoco.mjtGeom.mjGEOM_BOX, size=[v / 1000 for v in half],
+                             pos=[tip[0] + HELD_DOWN.get(kind, 0) / 1000, 0, tip[2] + HELD_AT / 1000], contype=16, conaffinity=0, mass=0)
+        self.names = {name: "another block" for name, _ in around} | {thing: thing, "phone": "phone", "box": "box"}
         self.m = spec.compile()
         self.d = mujoco.MjData(self.m)
         self.adr = [self.m.joint(n).qposadr[0] for n in NAMES]
         limits = np.array([self.m.jnt_range[self.m.joint(n).id] for n in NAMES])
         self.low = np.maximum(limits[:, 0], limits[:, 0] if low is None else low)
         self.high = np.minimum(limits[:, 1], limits[:, 1] if high is None else high)
+        self.hold(None)
         self._pose(np.zeros(6))
         self.H = self.d.body("upper_arm_link").xpos[2]
         self.L1, self.L2 = self.m.body("forearm_link").pos[0], self.m.body("wrist_link").pos[0]
@@ -109,7 +129,7 @@ class Reach:
     def over(self, xy, height, along, jaw=0.0):
         """Joint angles with the fingertips `height` mm above the table over xy, closing across `along`."""
         want, out = np.array([*xy, height]) / 1000, None
-        for lean in np.radians(np.arange(0, MAX_LEAN + 1)):
+        for lean in np.radians(np.arange(0, self.lean + 1)):
             both = [self._aimed(want, along, side, lean, jaw) for side in (np.pi / 2, -np.pi / 2)]
             if both[0] is None:
                 continue
@@ -122,7 +142,7 @@ class Reach:
     def at(self, xy, height, opens, jaw=0.0):
         """The same, but with the jaw opening towards `opens` (rad), so the fixed finger is on the other side."""
         want, out = np.array([*xy, height]) / 1000, None
-        for lean in np.radians(np.arange(0, MAX_LEAN + 1)):
+        for lean in np.radians(np.arange(0, self.lean + 1)):
             q = self._aimed(want, opens, 0.0, lean, jaw)
             if q is None:
                 continue
@@ -140,8 +160,29 @@ class Reach:
 
     # ------------------------------------------------------------------ what's in the way
 
+    def hold(self, kind):
+        """What's in the jaw from now on: "cube", "bar", "standing bar" or None. It mustn't touch anything on the way either."""
+        for name in HELD:
+            self.m.geom(f"held {name}").contype[0] = 16 if name == kind else 0
+
+    def place_others(self, blocks):
+        """The blocks to stay off: (kind, centre, along, how high the table is there) for each, mm and rad."""
+        free = {kind: list(range(MOST[kind])) for kind in OTHERS}
+        for kind, centre, along, up in blocks:
+            size = kind if kind in OTHERS else "cube"
+            if free[size]:
+                self.place(f"{size} {free[size].pop(0)}", centre, along, up)
+        for size, left in free.items():
+            for i in left:
+                self.place(f"{size} {i}", (5000, 5000), 0)
+
     def place_thing(self, centre, along):
-        body = self.m.body(self.thing).mocapid[0]
+        self.place(self.thing, centre, along)
+
+    def place(self, name, centre, along, up=0.0):
+        """up: how high the joints say the table is there, mm."""
+        body = self.m.body(name).mocapid[0]
+        self.d.mocap_pos[body][2] = self.m.body(name).pos[2] + up / 1000
         self.d.mocap_pos[body][:2] = np.asarray(centre) / 1000
         self.d.mocap_quat[body] = [np.cos(along / 2), 0, 0, np.sin(along / 2)]
 
@@ -160,7 +201,7 @@ class Reach:
             if c.dist < 0:
                 depth -= c.dist
                 names = [self.m.body(self.m.geom_bodyid[g]).name for g in (c.geom1, c.geom2)]
-                known = [n for n in names if n in (self.thing, "phone")] + ["table" for n in names if n == "world"]
+                known = [self.names[n] for n in names if n in self.names] + ["table" for n in names if n == "world"]
                 what.add(known[0] if known else "arm itself")
         return depth, what
 

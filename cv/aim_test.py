@@ -65,6 +65,7 @@ SEEN, SEEN_FOR, AGREE = 8, 0.8, 2.0     # the cube must be found this often, ove
 TRIMS, TRIM_TO, TRIM_MOST = 4, 0.7, 12.0       # sag: at most this many goes, until within this, and never more (mm)
 CLEAR = 3.0                     # mm: with a guard, the lowest edge of the fingers never goes down past this
 BACK_UP = 16.0                  # mm: if it does get that low, it goes this much back up the way it came
+TOO_LOW = "Stopped: the fingers were getting too close to the table, so it went back up a little."
 TOLD_LEAST = 0.0                # mm: nor is it ever told to go lower than this, sag and all
 SPOTS = 6                       # tries to do, in different places
 GRIP_REACH = np.radians(8)      # how far past where it met something the jaw is told to go, to keep pushing
@@ -145,7 +146,7 @@ class Driver(threading.Thread):
         self.route, self.behind, self.met = [np.append(q[:JAW], jaw) for q in back], 0.0, None
         self.goal = np.append(self.goal[:JAW], jaw)
         self.arm.write(self.goal)
-        self.note = "Stopped: the fingers were getting too close to the table, so it went back up a little."
+        self.note = TOO_LOW
 
     def grip(self, met, strength):
         """Hold what the jaw met at this angle: keep pushing past it, with the motor capped at `strength` %, so it
