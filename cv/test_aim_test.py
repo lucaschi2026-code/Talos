@@ -18,7 +18,8 @@ from aim_test import HEIGHT, LAG, LOST, LOWEST, SPEED, Driver, Test, lines, pict
 from bus import BusError  # noqa: E402
 from find_blocks import Block  # noqa: E402
 from find_markers import Table  # noqa: E402
-from joints import NAMES, load_calibration, to_rad  # noqa: E402
+import real_arm  # noqa: E402
+from joints import GOAL_POSITION, NAMES, load_calibration, to_rad, to_ticks  # noqa: E402
 from reach import CUBE_BOX, ELBOW, JAW, PAN, CantReach, Reach, wrap  # noqa: E402
 from see_markers import fitting  # noqa: E402
 
@@ -70,7 +71,8 @@ class PretendArm:
 
     def hold(self):
         self._plug()
-        self.target, self.on = self.q.copy(), True
+        self.target, self.on = np.clip(self.q, self.low, self.high), True
+        self.q = self.target + np.clip(self.q - self.target, -0.005, 0.005)     # RealArm.hold() eases it back
 
     def release(self):
         self._plug()
@@ -142,9 +144,13 @@ reach.place_thing(spot.centre, spot.along)
 above, down = (reach.over(spot.grip, h, spot.along) for h in (HEIGHT, 15))
 check(reach.touching(above)[0] == 0, "hovering touches nothing")
 check(reach.touching(down)[1] == {"cube"}, "lower down it knows it would touch the cube")
-swing = above.copy()
-swing[PAN] = np.radians(-75)
-check("phone" in str(reach.blocked([above, swing])), "it knows about the phone and its stand")
+swing = np.radians([-68, 70, 0, 0, 0, 0])      # stretched out sideways
+check("phone" in reach.touching(swing)[1], "it knows about the pole the phone stands on")
+reach_up = np.radians([-51, 20, 20, 0, 0, 0])
+high_up = reach.touching(reach_up)[1]
+reach.place_phone((*CAMERA[:2], 470))
+check(not high_up and "phone" in reach.touching(reach_up)[1], "and about the phone itself, if it hung low enough to hit")
+reach.place_phone(CAMERA)
 clear = True
 for start in (REST, np.radians([0, -50, 95, 90, 0, 40]), np.radians([-60, -30, 90, 60, 30, 0]), above):
     clear &= reach.blocked(reach.route(start, above)) is None
@@ -210,6 +216,71 @@ with tempfile.TemporaryDirectory() as tmp:
     b.test.save()
     check(len(json.loads(out.read_text())["tries"]) == 2, "the second try is added to the first")
 
+# 2026-12-25: it wouldn't grab this cube, because "the way there would touch the phone". It's nowhere near
+real = Reach(*limits.T, thing="cube", box=CUBE_BOX)
+resting, ways = np.radians([-79.1, -28.3, 98, 74.1, 0, 0]), 0
+real.place_phone((148, -264, 557))
+for at in ((126, -163), (127, -170), (183, -84), (218, -145)):
+    real.place_thing(at, 1.52)
+    for height in (HEIGHT, 60, 100):
+        there = real.over(at, height, 1.52)
+        real.route(resting, there)
+        real.route(there, resting)
+        ways += 1
+check(ways == 12, "it goes to cubes on the right, under the phone, and back")
+
+# Choosing where it rests: R, R, put it there by hand, R
+import rest as rests  # noqa: E402
+with tempfile.TemporaryDirectory() as tmp:
+    kept, aside = Path(tmp) / "rest.json", np.radians([-70, -50, 92, 80, 5, 20.0])
+    b = Bench(on=True)
+    b.test.rest = rests.Rest(kept)
+    b.test.choose_rest()
+    check(b.driver.torque and "Hold the arm" in b.test.note, "R warns first, with the motors still on")
+    b.test.rest.asked -= 2 * rests.SURE
+    b.test.choose_rest()
+    check(b.driver.torque, "an R long after the warning only warns again")
+    b.test.choose_rest()
+    check(not b.driver.torque and not kept.exists(), "R again and it's limp")
+    b.arm.q = np.array([0, 60, 60, 60, 0, 0.0]) * np.pi / 180
+    b.driver.step(b.t, DT)
+    if b.test.reach.touching(b.driver.angles)[0] > 0.001:
+        b.test.choose_rest()
+        check(not kept.exists() and "Not saved" in b.test.note, f'a bad place is refused: "{b.test.note}"')
+        b.test.choose_rest()
+        b.test.choose_rest()
+    else:
+        check(False, "the bad place in this check is a bad place")
+    b.arm.q = aside.copy()
+    b.wait(0.2)
+    b.test.choose_rest()
+    check(b.driver.torque and np.allclose(rests.Rest(kept).pose, aside, atol=0.02), "put it there, R: it holds and it's saved")
+    kept.unlink()
+    b.test.choose_rest()
+    b.test.choose_rest()
+    b.test.motors()
+    check(b.driver.torque and np.allclose(rests.Rest(kept).pose, aside, atol=0.02), "T instead of the last R saves it too")
+    b.test.motors()
+    kept.write_text(kept.read_text())
+    before = kept.stat().st_mtime_ns
+    b.test.motors()
+    check(b.driver.torque and kept.stat().st_mtime_ns == before, "but T off and on by itself doesn't change it")
+    b = Bench(on=True)
+    b.test.rest = rests.Rest(kept)
+    check("B = go to where it rests" in b.test.headline()[0], "opened again with the arm somewhere else, it offers to go there")
+    b.test.go_back()
+    check(b.wait(40, "looking") and np.allclose(b.arm.q[:JAW], aside[:JAW], atol=0.03), "and B does")
+    check(b.hover(spot), "it goes to the cube from there")
+    b.test.choose_rest()
+    check(b.driver.torque and "Press B" in b.test.note, "R is refused over the cube")
+    b.test.go_back()
+    check(b.wait(40, "looking") and np.allclose(b.arm.q[:JAW], aside[:JAW], atol=0.03), "and comes back to rest there")
+    b = Bench(on=True)
+    b.test.rest = rests.Rest(kept)
+    check(b.hover(spot), "started from somewhere else")
+    b.test.go_back()
+    check(b.wait(40, "looking") and np.allclose(b.arm.q[:JAW], aside[:JAW], atol=0.03), "it still ends up at rest")
+
 # A sagging arm, like the real one: the joints settle short of where they're told to go
 with tempfile.TemporaryDirectory() as tmp:
     for at in ((198, 29), (175, 110), (195, -60)):
@@ -267,15 +338,54 @@ b.wait(2)
 check(len(b.arm.written) == n, "and it doesn't carry on by itself afterwards")
 
 folded = REST.copy()
-folded[ELBOW] = np.radians(103)
+folded[ELBOW] = np.radians(130)
 b = Bench(folded)
 b.test.motors()
-check(not b.driver.torque, f'motors stay off when a joint is past its limit: "{b.test.note}"')
-check("bent too far, by 5 deg" in b.test.note, "and it says which way and how far")
-folded[ELBOW] = np.radians(-8)
-b = Bench(folded)
-b.test.motors()
-check(not b.driver.torque and "too straight, by 6 deg" in b.test.note, "the other way round too")
+check(not b.driver.torque and "zero is off" in b.test.note, f'motors stay off only for a reading that can\'t be true: "{b.test.note}"')
+for rest in ((3.2, -38.1, 104.0, 102.3, -0.9, -0.4), (-78.0, -22.5, 105.4, 58.8, -1.0, -0.5), (20.5, -37.5, 105.4, 102.5, -0.9, -0.4)):
+    b = Bench(np.radians(rest))
+    ok = b.hover(cube((205, 10)))
+    check(ok and b.driver.torque, f"resting with the elbow at {rest[2]:.0f} deg and the wrist at {rest[3]:.0f}: "
+          f"T and G just work {b.test.note}")
+
+
+class Servos:
+    """RealArm's bus, with servos that turn at their set speed, on a clock that hold() waits on."""
+
+    def __init__(self, arm, q):
+        self.pos = {i: float(to_ticks(a, d)) for i, a, d in zip(arm.ids, q, arm.dirs)}
+        self.goal, self.speed, self.on, self.fastest, self.t = {}, {i: real_arm.SPEED for i in arm.ids}, set(), 0, 0.0
+
+    def position(self, sid):
+        return round(self.pos[sid])
+
+    def write2(self, sid, reg, value):
+        (self.goal if reg == GOAL_POSITION else self.speed)[sid] = value
+
+    def torque(self, sid, on):
+        self.on.add(sid)
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += dt
+        for i in self.on:
+            step = np.clip(self.goal[i] - self.pos[i], -self.speed[i] * dt, self.speed[i] * dt)
+            self.fastest = max(self.fastest, abs(step) / dt)
+            self.pos[i] += step
+
+
+arm = real_arm.RealArm.__new__(real_arm.RealArm)
+arm.j, arm.ids, arm.dirs = joints, [j["id"] for j in joints], [j["direction"] for j in joints]
+arm.bus = real_arm.time = s = Servos(arm, np.radians((3.2, -38.1, 105.4, 102.3, -0.9, -0.4)))
+before = dict(s.pos)
+arm.hold()
+inside = all(j["min"] - 12 <= s.pos[j["id"]] <= j["max"] + 12 for j in joints)
+moved = {n for n, j in zip(NAMES, joints) if abs(s.pos[j["id"]] - before[j["id"]]) > 1}
+check(inside and moved == {"elbow", "wrist_flex"} and s.fastest < real_arm.EASE + 0.1 and s.t < 1.5
+      and set(s.speed.values()) == {real_arm.SPEED} and len(s.on) == 6,
+      f"the real arm's code eases just the two folded joints back, at 10 deg/s, in {s.t:.1f} s, then sets the speed back")
 
 limp = np.radians([-0.4, 6.0, 99.2, 70.8, -6.5, -4.8])      # how the real arm rested, limp, 2026-12-24
 for spot in ((207, -127), (200, 20), (207, 110)):

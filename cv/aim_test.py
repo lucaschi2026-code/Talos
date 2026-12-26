@@ -10,7 +10,8 @@ you press a key:
     arrows   nudge it 1 mm, in the directions of the picture
     H / L    higher / lower, 2 mm
     Enter    it's exactly above the cube's middle: save how far it had to be nudged (cv/aim.json)
-    B        back the way it came, so the camera can see the cube again
+    B        back to where it rests, so the camera can see the cube again
+    R        choose where it rests: hold the arm, R twice, put it there by hand, R once more
     Space    STOP: hold exactly where it is
     Esc      quit. The arm keeps holding; press T before quitting to let it go limp
 
@@ -44,6 +45,7 @@ from find_blocks import HEIGHT as CUBE, find_blocks  # noqa: E402
 from find_object import camera_position, lifted  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
 from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
+from rest import REST, Rest  # noqa: E402
 import table as tables  # noqa: E402
 from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting, where, write  # noqa: E402
@@ -65,8 +67,8 @@ BACK_UP = 16.0                  # mm: if it does get that low, it goes this much
 TOLD_LEAST = 0.0                # mm: nor is it ever told to go lower than this, sag and all
 SPOTS = 6                       # tries to do, in different places
 GRIP_REACH = np.radians(8)      # how far past where it met something the jaw is told to go, to keep pushing
-LIMP_SPARE = np.radians(3)      # a joint may be this far past its limit when the motors come on: a limp arm
-                                # rests about 1 deg past, and the servo eases it back inside
+LIMP_SPARE = np.radians(25)     # a limp arm folds past its limits (the elbow by 7 deg), and RealArm.hold() eases it
+                                # back. Further than this it can't go, so the reading itself must be wrong
 PAST = (("base", "turned too far right", "turned too far left"),      # joint, past its low limit, past its high one
         ("shoulder", "leaning too far back", "leaning too far forward"),
         ("elbow", "too straight", "bent too far"), ("wrist", "bent too far up", "bent too far down"),
@@ -74,11 +76,11 @@ PAST = (("base", "turned too far right", "turned too far left"),      # joint, p
 
 
 def past_limit(angles, low, high):
-    """What to tell the user if a joint is too far past its limit to turn the motors on, or None."""
+    """What to tell the user if a joint reads further past its limit than it can go, or None."""
     for (name, under, over), q, a, b in zip(PAST, angles, low, high):
         by = max(a - q, q - b)
         if by > LIMP_SPARE:
-            return f"The {name} is {under if q < a else over}, by {np.degrees(by):.0f} deg. Move it back by hand, then press T."
+            return f"The {name} is {under if q < a else over}, by {np.degrees(by):.0f} deg. It can't really go that far, so its zero is off."
     return None
 
 
@@ -203,7 +205,7 @@ class Driver(threading.Thread):
                 self.angles, self.loads = self.arm.read()
             except BusError as e:
                 self.note = f"Couldn't change the motors: {e}"
-            self.goal = self.angles.copy()
+            self.goal = np.clip(self.angles, self.arm.low, self.arm.high)
 
     def settled(self):
         with self.lock:
@@ -215,8 +217,9 @@ class Driver(threading.Thread):
 class Test:
     """What each key does. No window or camera here, so it can be tested."""
 
-    def __init__(self, driver, reach, out=OUT, hover=HEIGHT, table=None):
+    def __init__(self, driver, reach, out=OUT, hover=HEIGHT, table=None, rest=None):
         self.driver, self.reach, self.out, self.hover = driver, reach, out, hover
+        self.rest, self.why = Rest(rest), ""     # why: what's wrong with the picture, if anything
         self.tip = Fingertip()
         self.measure = hover != HEIGHT          # only there to be measured with a ruler: no nudging or saving
         self.table, self.typed = table, ""       # table: the file for the ruler's numbers, or None
@@ -259,6 +262,9 @@ class Test:
             self.state, self.back, self.note = "looking", [], "Motors off: the arm is limp."
             self.recent.clear()
             return
+        if self.rest.choosing:          # R, then T: they mean here
+            self.choose_rest()
+            return
         past = past_limit(d.angles, self.reach.low, self.reach.high)
         if past:
             self.note = past
@@ -272,7 +278,7 @@ class Test:
         elif self.state != "looking":
             self.note = "Press B to go back first."
         elif self.cube is None:
-            self.note = "Can't see the cube steadily yet. Keep the arm and your hands out of the way."
+            self.note = f"Can't see the cube. {self.why or 'Is the arm or a hand in the way? R = choose where the arm rests'}"
         else:
             self.reach.place_thing(self.cube.centre, self.cube.along)
             self.reach.place_phone(self.camera)
@@ -286,6 +292,11 @@ class Test:
                 self.note = str(e)
                 return
             self.back = stops[-2::-1]
+            if self.rest.pose is not None:
+                try:                # up the same way, then to where it rests
+                    self.back = [stops[-2], *self.reach.route(stops[-2], self.rest.pose)[1:]]
+                except CantReach:
+                    pass
             self.driver.go(stops[1:])
             self.state, self.note = "going", ""
 
@@ -396,11 +407,28 @@ class Test:
             return
         n = tables.add(self.reach.tip(self.driver.angles)[0][:2], joints[2], says, self.table)
         off = says - joints[2]
-        self.note = f"Saved {n} of {tables.PLACES}: it's {abs(off):.0f} mm {'lower' if off < 0 else 'higher'} than the joints say. " + (
+        self.note = f"Saved {n} of {max(n, tables.PLACES)}: it's {abs(off):.0f} mm {'lower' if off < 0 else 'higher'} than the joints say. " + (
             "Press B, and move the cube somewhere else." if n < tables.PLACES else "That's all of them. Press B.")
+
+    def choose_rest(self):
+        if self.state in ("going", "hovering", "returning"):
+            self.note = "Press B to go back first."
+            return
+        self.state, self.back = "looking", []
+        self.recent.clear()
+        self.cube = None
+        self.note = self.rest.press(self.driver, self.reach,
+                                    lambda q: past_limit(q, self.reach.low, self.reach.high))
 
     def go_back(self):
         self.typed = ""
+        if self.state == "looking" and self.driver.torque and self.rest.away(self.driver.goal):
+            try:
+                self.driver.go(self.reach.route(self.driver.goal, self.rest.pose)[1:])
+                self.state, self.note = "returning", ""
+            except CantReach as e:
+                self.note = str(e)
+            return
         if self.state in ("hovering", "going", "stopped") and self.back and self.driver.torque:
             # After a stop part of the way, the way back starts with whatever is clear from here
             stops = [self.driver.goal, *self.back]
@@ -455,7 +483,8 @@ class Test:
         if not self.driver.torque:
             return "Motors off. Hold the arm up out of the way, then press T", WHITE
         if self.cube is None:
-            return "Looking for the cube...", YELLOW
+            go = "B = go to where it rests, " if self.rest.away(self.driver.goal) else ""
+            return f"Looking for the cube... {go}R = choose where it rests", YELLOW
         return "Ready. Hands clear, then G = go", GREEN
 
 
@@ -513,7 +542,7 @@ def main():
         except BusError as e:
             sys.exit(f"ERROR: {e}")
         test = Test(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), hover=args.height,
-                    table=tables.TABLE if args.table else None)
+                    table=tables.TABLE if args.table else None, rest=REST)
         driver.start()
         print(f"On the phone, open {cam.url}", flush=True)
         try:
@@ -544,6 +573,7 @@ def loop(cam, finder, driver, test):
             table = seen or table
             cam.status, good = summary(finder, found, seen)
             # One marker hidden is fine; a marker out of place isn't
+            test.why = "" if good else f"{cam.status}."
             good = seen is not None and (good or len(found) == 3)
             test.see(time.monotonic(), the_cube(find_blocks(new, seen)) if seen else None,
                      camera_position(seen, new.shape) if seen else None, good)
@@ -572,7 +602,10 @@ def loop(cam, finder, driver, test):
         elif code == 8 or chr(code & 255) in "0123456789." and 0 < code < 256:
             test.type(chr(code))
         elif 0 < code < 256:
-            act = {"t": test.motors, "g": test.go, "b": test.go_back, "h": lambda: test.nudge(up=NUDGE_UP),
+            if chr(code).lower() == "g" and test.cube is None and picture is not None:      # to see why, later
+                (HERE / "pictures").mkdir(exist_ok=True)
+                cv2.imwrite(str(HERE / "pictures" / "cant_see.jpg"), picture)
+            act = {"t": test.motors, "g": test.go, "b": test.go_back, "r": test.choose_rest, "h": lambda: test.nudge(up=NUDGE_UP),
                    "l": lambda: test.nudge(up=-NUDGE_UP)}.get(chr(code).lower())
             if act:
                 act()

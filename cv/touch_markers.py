@@ -36,7 +36,9 @@ SIZE = 48.0             # mm: black square as printed (96 % scale; the tape meas
 EXPECTED = {0: (296, 180), 1: (296, -180), 2: (50, 250), 3: (50, -250)}
 PLACES = {0: "front left", 1: "front right", 2: "left side", 3: "right side"}
 
-NEAR = 50               # mm: a touch this close to a marker's expected spot is that marker
+# mm: a touch this close to a marker's expected spot is that marker. Wide, since clamping the base
+# turned by 12 deg shifts the front ones 75 mm; still under half the 243 mm between the closest two
+NEAR = 95
 HEIGHT = (-15, 20)      # mm: how far off table height a touch may read (calibration error, bent table)
 LIFTED = 35             # mm: the tip must rise this far before the next touch counts
 STILL_FOR = 1.2         # s
@@ -115,8 +117,12 @@ class Capture:
                 return "Got it. Lift the arm.", None
         near = min(self.expected, key=lambda i: np.hypot(*(point[:2] - self.expected[i])))
         off = np.hypot(*(point[:2] - self.expected[near]))
-        if off > NEAR or point[2] > HEIGHT[1]:
+        if point[2] > HEIGHT[1]:
+            if off <= NEAR and point[2] < LIFTED:
+                return f"Marker {near}: the tip reads {point[2]:.0f} mm up. Lower it onto the paper.", None
             return "Touch the next marker.", None
+        if off > NEAR:
+            return f"This reads {off / 10:.0f} cm from where marker {near} should be.", None
         if angles[NAMES.index("gripper")] > JAW_MAX:
             return "Close the jaw.", None
         if lean < LEAN_MIN:

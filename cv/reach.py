@@ -2,7 +2,7 @@
 
 Works in the arm's frame like the rest of cv/: mm, x forward, y left, z up from the table. The arm's
 shapes come from the sim model, with two things added that it mustn't touch: a box over the object
-and one round the phone and its stand. Never talks to the arm.
+and the phone with the pole it stands on. Never talks to the arm.
 
 The gripper points as straight down as it can. The wrist flex stops at 93 deg, so more than about
 50 mm up, or far out, it has to lean outwards a little; `over` uses the least lean that works.
@@ -23,8 +23,10 @@ PAN, SHOULDER, ELBOW, FLEX, ROLL, JAW = range(6)
 UP = {SHOULDER: np.radians(-50), ELBOW: np.radians(80), FLEX: np.radians(60)}   # gripper level, 300 mm up
 CREEPER_BOX = (50, 26, 45)      # mm: half length, half width, height. It's 85 x 35 x 35, so 7 to 10 mm spare
 CUBE_BOX = (20, 20, 28)         # mm: the 25 mm cube with 7 mm spare round it and 3 above
-PHONE_BOX = (70, 130, 700)      # mm: half x, half y, height
-PHONE_BACK = 70                 # mm: the box's middle is this far beyond the phone, to cover the stand
+PHONE_BOX = (100, 100, 60)      # mm: half x, half y, half height. The phone hangs over the table, 560 mm up: below it
+                                # there's only air
+POLE_BOX = (70, 60, 700)        # mm, the same: the tripod's pole, which stands beyond the phone, off the table's edge
+POLE_BACK = 170                 # mm: how far beyond, from the picture of 2026-12-25
 SAMPLE = np.radians(1.5)        # a path is checked every time a joint has moved this far
 INSIDE = np.radians(1)          # stay this far inside the joint limits
 TOUCHING = 1e-4                 # m
@@ -44,10 +46,13 @@ class Reach:
         """low, high: the real servos' limits in rad, if they're tighter than the sim's. thing: what's on the table."""
         self.thing = thing
         spec = mujoco.MjSpec.from_file(str(path))
-        for name, (a, b, h) in ((thing, box), ("phone", PHONE_BOX)):
-            body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, h / 2000])
-            body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[a / 1000, b / 1000, h / 2000],
-                          contype=0, conaffinity=9)     # touches the arm (1) and the gripper (8)
+        a, b, h = box
+        for name, z, parts in ((thing, h / 2, [((a, b, h / 2), 0)]),
+                               ("phone", 0, [(PHONE_BOX, 0), (POLE_BOX, POLE_BACK)])):
+            body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, z / 1000])
+            for half, back in parts:
+                body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[v / 1000 for v in half], pos=[0, back / 1000, 0],
+                              contype=0, conaffinity=9)     # touches the arm (1) and the gripper (8)
         self.m = spec.compile()
         self.d = mujoco.MjData(self.m)
         self.adr = [self.m.joint(n).qposadr[0] for n in NAMES]
@@ -141,9 +146,10 @@ class Reach:
         self.d.mocap_quat[body] = [np.cos(along / 2), 0, 0, np.sin(along / 2)]
 
     def place_phone(self, camera):
-        x, y = camera[:2]
-        self.d.mocap_pos[self.m.body("phone").mocapid[0]][:2] = (
-            x / 1000, (y + np.copysign(PHONE_BACK, y)) / 1000)
+        """camera: (x, y, height), mm. The pole is on the far side of it from the arm."""
+        body = self.m.body("phone").mocapid[0]
+        self.d.mocap_pos[body] = np.asarray(camera, float) / 1000
+        self.d.mocap_quat[body] = [1, 0, 0, 0] if camera[1] >= 0 else [0, 0, 0, 1]
 
     def touching(self, q):
         """(how deep things are pushed into each other in m, what they are)."""

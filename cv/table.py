@@ -16,6 +16,9 @@ ENOUGH = 4              # needed to grab, if they're spread well
 APART = 50.0            # mm between two places
 CHECKED = 0.9           # how far one place alone may decide the tilt (1 = nothing else checks it)
 FITS = 8.0              # mm: the most a place may differ from what the others say it should be
+TILT_MOST = 7.0         # mm in 100 mm (4 deg): no table is tilted more than that, so it must be a wrong number
+SAG_FITS = 6.5          # mm: the same if it's sag that explains them, since nearly anything can look a bit like sag
+SAG_MOST = 7.0          # mm more sag from 0 to 100 mm of reach, and 4 times that to 200: measured 4
 SAME_TIME = timedelta(hours=2)      # older ones are dropped: the arm or its clamp may have changed since
 ODD = 30.0              # mm: a ruler number this far from what the joints say is probably a typo
 
@@ -43,24 +46,50 @@ def add(xy, joints_mm, ruler_mm, path=TABLE):
     return len(kept)
 
 
+def tilted(xy):
+    """A flat table that isn't quite level."""
+    xy = np.asarray(xy, float)
+    return np.stack([xy[..., 0] / 100, xy[..., 1] / 100, np.ones(xy.shape[:-1])], -1)
+
+
+def sagging(nearest):
+    """A level table, and an arm that sags with the square of its reach (2026-12-25: -5 mm at 160, 0 at 200, 14 to 19
+    at 280). Closer in than was measured it's flat: never guessed lower, since that way is the table."""
+    def shape(xy):
+        xy = np.asarray(xy, float)
+        return np.stack([np.maximum(np.hypot(xy[..., 0], xy[..., 1]), nearest) ** 2 / 1e4, np.ones(xy.shape[:-1])], -1)
+    return shape
+
+
+def misses(m, z):
+    """How far each measurement is from what the others say it should be."""
+    return np.abs(m @ np.linalg.lstsq(m, z, rcond=None)[0] - z) / (1 - np.diag(m @ np.linalg.pinv(m, rcond=0.05)))
+
+
 def measured(path=TABLE):
-    """The table's height as f(xy), from a flat plane through the measurements. Raises NotMeasured."""
+    """The table's height as f(xy), from whichever explains the measurements best: a tilt, or sag. Raises NotMeasured."""
     p = places(path)
     if len(p) < ENOUGH:
         raise NotMeasured(f"Measure the table first: aim_test.py --table. It has {len(p)} of at least {ENOUGH} places.")
-    a = np.array([[q["x"], q["y"], q["table_mm"]] for q in p])
-    m = np.column_stack([a[:, :2] / 100, np.ones(len(a))])
-    alone = np.diag(m @ np.linalg.pinv(m, rcond=0.05))
-    if np.linalg.matrix_rank(m, tol=0.05 * np.linalg.norm(m, 2)) < 3 or alone.max() > CHECKED:
+    at, z = np.array([[q["x"], q["y"]] for q in p]), np.array([q["table_mm"] for q in p])
+    m = tilted(at)
+    if np.linalg.matrix_rank(m, tol=0.05 * np.linalg.norm(m, 2)) < 3 \
+            or np.diag(m @ np.linalg.pinv(m, rcond=0.05)).max() > CHECKED:
         raise NotMeasured("The measured places are too much in a line. Measure one more, off to the other side.")
-    w = np.linalg.lstsq(m, a[:, 2], rcond=None)[0]
-    off = np.abs(m @ w - a[:, 2]) / (1 - alone)         # against the plane through the others
-    if off.max() > FITS:
-        without = []            # how well the others fit a plane with this one left out: the wrong one leaves a good fit
-        for k in range(len(a)):
-            mk, zk = np.delete(m, k, 0), np.delete(a[:, 2], k)
+    shapes = [tilted]
+    sag = sagging(np.hypot(*at.T).min())
+    s = sag(at)
+    if np.ptp(s[:, 0]) > 1.5 and np.diag(s @ np.linalg.pinv(s)).max() < CHECKED \
+            and 0 < np.linalg.lstsq(s, z, rcond=None)[0][0] < SAG_MOST and misses(s, z).max() < SAG_FITS:
+        shapes.append(sag)          # near and far, with no place that nothing else checks
+    shape = min(shapes, key=lambda f: misses(f(at), z).max())
+    w = np.linalg.lstsq(shape(at), z, rcond=None)[0]
+    if misses(shape(at), z).max() > FITS or shape is tilted and np.hypot(*w[:2]) > TILT_MOST:
+        without = []            # how well the others fit with this one left out: the wrong one leaves a good fit
+        for k in range(len(at)):
+            mk, zk = np.delete(m, k, 0), np.delete(z, k)
             without.append(np.abs(mk @ np.linalg.lstsq(mk, zk, rcond=None)[0] - zk).max())
-        where = " or ".join(f"{a[k, 0]:.0f} forward, {abs(a[k, 1]):.0f} {'left' if a[k, 1] >= 0 else 'right'}"
+        where = " or ".join(f"{at[k, 0]:.0f} forward, {abs(at[k, 1]):.0f} {'left' if at[k, 1] >= 0 else 'right'}"
                             for k in np.flatnonzero(np.array(without) <= min(without) + 1))
         raise NotMeasured(f"The table's measurements don't fit together: one is wrong. Measure again at {where} (mm).")
-    return lambda xy: np.asarray(xy, float)[..., :2] @ w[:2] / 100 + w[2]
+    return lambda xy: shape(np.asarray(xy, float)[..., :2]) @ w

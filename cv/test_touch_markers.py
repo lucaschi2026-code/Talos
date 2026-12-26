@@ -114,4 +114,16 @@ hold(cap, pose(x + 1, y, 2, 50), 3)
 r = cap.result(0)
 check(r is not None and abs(r[0] - (x + 0.5)) < 0.6, "a third touch settles it, ignoring the odd one out")
 
+# The base clamped back turned: every marker shifts, the front ones by 75 mm
+for turn in (-12.5, 12.5):
+    c, s = np.cos(np.radians(turn)), np.sin(np.radians(turn))
+    cap, turned = Capture(tip), {i: (c * x - s * y, s * x + c * y) for i, (x, y) in EXPECTED.items()}
+    for i, (x, y) in list(turned.items()) * 2:
+        hold(cap, pose(x, y, 60, max(LEAN[i], 30)), 0.5)
+        hold(cap, pose(x, y, 2, LEAN[i]), 2)
+    check(cap.done() and max(np.hypot(*(cap.result(i)[:2] - turned[i])) for i in turned) < 0.5,
+          f"base turned {turn:+.1f} deg: still finds all four, each as the right marker")
+ev, msg = hold(Capture(tip), pose(330, 0, 2, 50), 3)
+check(not ev and "should be" in msg, "touching between the markers doesn't count, and it says why")
+
 sys.exit(f"{len(fails)} failed" if fails else 0)

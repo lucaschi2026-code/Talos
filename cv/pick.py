@@ -1,4 +1,4 @@
-"""Grab the cube the camera sees, set it down somewhere else, and measure how far off the camera's aim was.
+"""Grab the cube the camera sees and set it down somewhere else. Or go everywhere, and learn how far off the camera is.
 
     control\\run.bat ..\\cv\\pick.py --port COM3
 
@@ -7,12 +7,13 @@ you press a key:
 
     T        motors on / off. Off makes the arm go limp: HOLD IT FIRST
     G        grab the cube and set it down on the next spot, once
-    A        all: keep going until it has been to every spot
+    A        all: go to every spot, and measure at each how far off the camera's aim is
     Space    STOP: hold exactly where it is. The gripper stops squeezing too
-    B        after a stop: go back to where it started
+    B        after a stop: go back to where it rests, or where it started if you never chose a place
+    R        choose where it rests: hold the arm, R twice, put it there by hand, R once more
     Esc      quit. The arm keeps holding; press T before quitting to let it go limp
 
-How the aim gets measured: after setting the cube down, the gripper turns a quarter and squeezes it once
+How the aim gets measured, with A: after setting the cube down, the gripper turns a quarter and squeezes it once
 more. A squeeze pushes the cube flat against the fixed finger, so two squeezes tell the arm exactly
 where the cube is in its own joints' terms, whatever the camera thinks. Then the arm gets out of the
 way and the camera looks. The difference goes in cv/placed.json, and the next grabs use it.
@@ -46,6 +47,7 @@ from find_object import camera_position  # noqa: E402
 from joints import TORQUE_LIMIT  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
 from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
+from rest import REST, Rest  # noqa: E402
 from table import TABLE, NotMeasured, measured  # noqa: E402
 from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting  # noqa: E402
@@ -133,10 +135,10 @@ class Trouble(Exception):
 class Pick:
     """The whole job, as a generator that waits with `yield`. No window or camera here, so it can be tested."""
 
-    def __init__(self, driver, reach, aim, table=lambda xy: 0.0):
+    def __init__(self, driver, reach, aim, table=lambda xy: 0.0, rest=None):
         """table: its height as f(xy), or a message saying why that isn't known."""
         self.driver, self.reach, self.aim, self.table = driver, reach, aim, table
-        lowest = Fingertip()
+        self.rest, lowest = Rest(rest), Fingertip()
         if callable(table):
             def guard(q):
                 p = lowest(q)[0]
@@ -174,6 +176,9 @@ class Pick:
             d.set_torque(False)
             self.state, self.job, self.home, self.note = "ready", None, None, "Motors off: the arm is limp."
             return
+        if self.rest.choosing:          # R, then T: they mean here
+            self.choose_rest()
+            return
         past = past_limit(d.angles, self.reach.low, self.reach.high)
         if past:
             self.note = past
@@ -181,7 +186,8 @@ class Pick:
         d.set_torque(True)
         self.note = "Motors on. Let go slowly."
 
-    def start(self, times=1):
+    def start(self, times=1, measure=True):
+        """measure: squeeze it once more after setting it down, to learn how far off the camera is there."""
         if not callable(self.table):
             self.note = self.table
         elif not self.driver.torque:
@@ -194,8 +200,9 @@ class Pick:
             self.note = "Can't see the cube steadily yet. Keep the arm and your hands out of the way."
         else:
             self.reach.place_phone(self.camera)
-            self.home, self.sag = self.driver.goal.copy(), np.zeros(3)
-            self.state, self.job, self.note = "working", self._rounds(self.cube, times), ""
+            self.home = self.driver.goal.copy() if self.rest.pose is None else self.rest.pose.copy()
+            self.sag = np.zeros(3)
+            self.state, self.job, self.note = "working", self._rounds(self.cube, times, measure), ""
 
     def stop(self, note="Stopped: holding here."):
         self.driver.stop()
@@ -203,7 +210,22 @@ class Pick:
             self.state, self.job = "stopped", None
         self.note, self.driver.note = note, ""
 
+    def choose_rest(self):
+        if self.state == "working":
+            self.note = "Press Space to stop it first."
+        elif self.driver.met is not None or self.state == "stopped" and self.home is not None:
+            self.note = "Press B to go back first."
+        else:
+            self.state, self.home, self.cube = "ready", None, None
+            self.recent.clear()
+            self.note = self.rest.press(self.driver, self.reach,
+                                        lambda q: past_limit(q, self.reach.low, self.reach.high))
+
     def go_back(self):
+        if self.state == "ready" and self.driver.torque and self.rest.away(self.driver.goal):
+            self.home = self.rest.pose.copy()
+            self.state, self.job, self.note = "working", self._home(), ""
+            return
         if self.state == "stopped" and self.home is not None and self.driver.torque:
             self.state, self.job, self.note = "working", self._home(), ""
 
@@ -236,7 +258,8 @@ class Pick:
         if not self.driver.torque:
             return "Motors off. Hold the arm up out of the way, then press T", WHITE
         if self.cube is None:
-            return "Looking for the cube...", YELLOW
+            go = "B = go to where it rests, " if self.rest.away(self.driver.goal) else ""
+            return f"Looking for the cube... {go}R = choose where it rests", YELLOW
         return "Ready. Hands clear, then G = grab once, A = all spots", GREEN
 
     # ------------------------------------------------------------------ moving
@@ -423,7 +446,7 @@ class Pick:
         yield from self._up(clear, opens, OPEN, height + 2)
         return way, left
 
-    def _rounds(self, cube, times):
+    def _rounds(self, cube, times, measure=True):
         at, along, room = cube.centre + self.aim.miss(cube.centre), cube.along, ROOM
         for n in range(times):
             spot = self._next_spot(at)
@@ -446,6 +469,11 @@ class Pick:
                 down += 2.0
                 yield from self._move([self._pose(there, down, opens, self.driver.met)], SLOW)
             way1, along1 = yield from self._let_go(there, opens, down)
+            if not measure:
+                yield from self._home()
+                self.done += 1
+                self.note = f"{self.done} placed."
+                return
 
             self.doing = "Squeezing it square, to measure where it is"
             turned = next((o for o in self._ways(spot, opens, ROOM_KNOWN)
@@ -555,7 +583,8 @@ def main():
             print(f"Table: measured {time.strftime('%d %b, %H:%M', time.localtime(TABLE.stat().st_mtime))}", flush=True)
         except NotMeasured as e:
             table = str(e)
-        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json"), table)
+        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json"), table,
+                    rest=REST)
         if callable(table):
             pick.note = (f"Table measured {time.strftime('%d %b %H:%M', time.localtime(TABLE.stat().st_mtime))}. "
                          "Changed anything on the arm since? Measure it again first.")
@@ -615,8 +644,8 @@ def loop(cam, finder, driver, pick):
         if code == 32:
             pick.stop()
         elif 0 < code < 256:
-            act = {"t": pick.motors, "g": pick.start, "a": lambda: pick.start(len(SPOTS)),
-                   "b": pick.go_back}.get(chr(code).lower())
+            act = {"t": pick.motors, "g": lambda: pick.start(measure=False), "a": lambda: pick.start(len(SPOTS)),
+                   "b": pick.go_back, "r": pick.choose_rest}.get(chr(code).lower())
             if act:
                 act()
 

@@ -233,6 +233,34 @@ def table():
         for x in (100, 160, 220, 280):
             tables.add((x, 0), 57, 57, f)
         check("in a line" in why(), "places all in a line aren't enough either")
+        f.unlink()
+        real = ((187.1, -64.1), -0.6), ((200.4, 55.1), -0.4), ((127.5, 144.6), 0.2), ((218.0, -144.7), 9.7), ((264.0, 92.6), 13.9)
+        for (x, y), z in real:          # the real arm, 2026-12-25: it sags more the further it reaches
+            tables.add((x, y), 57, 57 - z, f)
+        got = why()
+        check(callable(got) and max(abs(got(at) - z) for at, z in real) < 2.5 and abs(got((150, 0)) - got((190, 0))) < 1
+              and np.shape(got(np.zeros((7, 3)))) == (7,), "an arm that sags with reach is understood, and close in isn't guessed lower")
+        spots, caught, lower = np.array(pick.SPOTS), 0, 0.0
+        for (x, y), z in real:
+            for typo in (-20, -10, 10, 20):
+                tables.add((x, y), 57, 57 - z + typo, f)
+                caught += not callable(why())
+                if callable(why()):         # not noticed: then it must not send the arm down into the table
+                    lower = max(lower, (got(spots) - why()(spots)).max())
+            tables.add((x, y), 57, 57 - z, f)
+        check(caught >= 19 and lower < 3, f"typos there are noticed too ({caught} of 20), and the rest never aim it "
+              f"more than {lower:.1f} mm lower")
+        more = ((157, 5), -5.2), ((281, -2), 19.4)
+        for (x, y), z in more:          # measured right after
+            tables.add((x, y), 57, 57 - z, f)
+        got = why()
+        check(callable(got) and max(abs(got(at) - z) for at, z in real + more) < 4 and 0 < got((220, 0)) < 6,
+              "and with two more places it sags steadily, from close in")
+        for places in (((160, 0), 0), ((238, 0), 5)), (((160, 0), -3), ((238, 0), 7)):
+            f.unlink()
+            for (x, y), z in real + places:
+                tables.add((x, y), 57, 57 - z, f)
+            check(callable(why()), f"so does {places[0][1]} mm at 160 and {places[1][1]} at 238")
     for up in (9.0, 14.0):              # the table is this much higher than measured
         b = Bench(table=up)
         b.ready()
@@ -297,7 +325,7 @@ def gentle():
     b.pick.go_back()
     b.run(60, lambda p: p.state == "ready")
     check(b.pick.state == "ready" and b.driver.met is None and b.arm.cube[1] < 13.5, "  B lets go of it and goes back")
-    aim = Aim(None, CV / "aim.json")
+    aim = Aim(None, CV / "aim_2026-12-24.json")
     right, middle = aim.miss((180, -100)), aim.miss((195, 0))
     check(right[1] < -8 and abs(middle[1]) < 6, f"tries by eye count: on the right it aims {-right[1]:.0f} mm further right, "
                                                  f"in the middle {-middle[1]:.0f}")
@@ -372,6 +400,47 @@ def stops():
     check(b.pick.state == "stopped" and "can't see it" in b.pick.note and not b.pick.aim.tries, f"if the camera can't see it after: \"{b.pick.note}\"")
 
 
+def plain():
+    """G: grab it, set it down, and go back, without squeezing it again to measure."""
+    b = Bench()
+    b.ready()
+    spot = b.pick._next_spot(b.arm.cube[0])
+    b.pick.start(measure=False)
+    said = []
+    b.run(120, lambda p: said.append(p.doing) or p.state != "working")
+    off = np.hypot(*(b.arm.cube[0] - spot))
+    check(b.pick.state == "ready" and b.pick.note == "1 placed." and not b.pick.aim.tries, f'G: "{b.pick.note}" in {b.t:.0f} s')
+    check(not any("measure" in s for s in said) and off < 4 and b.arm.cube[1] < 14, f"no second squeeze, and it's {off:.1f} mm from its spot")
+    check(np.abs(b.driver.angles - HOME)[:5].max() < 0.05 and b.arm.hit == 0, "and it goes back, without touching the table")
+    b.ready()
+    b.pick.start(measure=False)
+    b.run(120, lambda p: p.state != "working")
+    check(b.pick.note == "2 placed.", f'and again: "{b.pick.note}"')
+
+
+def resting():
+    """A rest position chosen with R: B goes there, and so does it after a grab."""
+    aside = HOME.copy()
+    aside[PAN] += np.radians(15)
+    b = Bench()
+    b.ready()
+    b.pick.rest.pose = aside
+    b.pick.go_back()
+    check(b.run(40, lambda p: p.state == "ready") and np.abs(b.driver.angles - aside)[:5].max() < 0.05, "B goes to where it rests")
+    b = Bench()
+    b.ready()
+    b.pick.rest.pose = aside
+    b.pick.start()
+    b.run(5)
+    b.pick.stop()
+    b.pick.choose_rest()
+    check(b.driver.torque and "Press B" in b.pick.note, "R is refused until it has gone back")
+    b.pick.go_back()
+    check(b.run(60, lambda p: p.state == "ready") and np.abs(b.driver.angles - aside)[:5].max() < 0.05, "after a stop, B goes there too")
+    b.pick.choose_rest()
+    check(b.driver.torque and "Hold the arm" in b.pick.note, "then R warns before it goes limp")
+
+
 def misses():
     b = Bench(sees=lambda xy: wrong(xy) + (0, 45))
     b.ready()
@@ -394,7 +463,7 @@ def misses():
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, misses)}
+    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, plain, resting, misses)}
     for name in sys.argv[1:] or parts:
         print(name)
         parts[name]()

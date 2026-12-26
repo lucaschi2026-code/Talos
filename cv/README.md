@@ -16,7 +16,7 @@ x forward, y to the arm's left, from the pan axis.
 `placed.json` holds the misses `pick.py` measured, and it uses them for the next grabs.
 
 `markers.json` holds the touches and the tape-measured distances (`ruler_mm`). `aim.json` holds the
-aim test's results. `pictures/` and `.phone_cert/` stay on this laptop and aren't in git.
+aim test's results; `aim_2026-12-24.json` has the ones from before the new gripper and the ring. `pictures/` and `.phone_cert/` stay on this laptop and aren't in git.
 
 ## What may move
 
@@ -48,17 +48,26 @@ predicts a new spot better than about 8 mm. Worst on the right (18 mm, and 17 mm
 straight ahead. Judging by eye is part of that, so `pick.py` lets the arm measure instead: it sets the
 cube down, squeezes it from two sides so its own joints know where it is, and compares that with the camera.
 
+## 2026-12-25: the ring, and the arm off its base and back
+
+The arm came off the base servo, and its horn went back one tooth (14.4 deg) over: a one-off recalibration put
+the pan zero right. Then the markers and the table were measured again. By ruler, 7 places: the fingertips are
+where the joints say at 200 mm of reach, 5 mm higher at 160, and 14 to 19 mm lower at 280. `table.py` fits that
+with sag that grows with the square of the reach, good to 2 mm where the arm grabs.
+
 To do, in this order (2026-12-24):
 - [x] Reprint the gripper body (TAL-106) on its side
 - [x] Recalibrate the gripper and wrist roll
 - [x] Fit the slide ring, 2.2 mm
 - [ ] Tape the ring to the base; check the 4 screws in the turntable and the 4 under the base
-- [ ] Touch the 4 markers again (`touch_markers.py`): the new gripper moved the wrist and jaw zeros
-- [ ] Measure the table by ruler at 5 places (`aim_test.py --table`). It shows how much droop the ring left, and
+- [x] Touch the 4 markers again (`touch_markers.py`): the new gripper moved the wrist and jaw zeros
+- [x] Measure the table by ruler at 5 places (`aim_test.py --table`). It shows how much droop the ring left, and
       `pick.py` won't grab without it. Measure again after any change to the arm, the ring or the clamp
-- [ ] Aim test, 6 cube tries (`aim_test.py`)
-- [ ] `pick.py`: one grab (G) in the middle, filmed from the side. Tune the grab: height, squeeze, speed
-- [ ] `pick.py`: all 8 spots (A), then look at `placed.json`: are the misses steady enough to rely on?
+- [x] Aim test, 6 cube tries (`aim_test.py`)
+- [x] `pick.py`: one grab (G) in the middle, filmed from the side. Tune the grab: height, squeeze, speed
+- [x] `pick.py`: all 8 spots (A), then look at `placed.json`: are the misses steady enough to rely on?
+      Yes: 8 of 8, no misses, no touching the table. The camera is 2 to 13 mm off; knowing the other spots, the arm
+      aims within 1 to 8 mm of the middle, and the jaw has 12 mm of room. G no longer measures, only A does
 - [ ] The bar and the cylinder, the orange blocks, and placing where asked
 - [ ] The creeper. Then reinforcement learning
 

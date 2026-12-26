@@ -1,0 +1,140 @@
+{
+  "about": "pick.py: the camera saw the cube at camera_mm, and the arm's joints say it was at arm_mm. x forward, y left. would_miss_mm: how far off the arm would have been, going by the tries before",
+  "tries": [
+    {
+      "time": "2026-12-25T21:19:07",
+      "camera_mm": [
+        187.0,
+        5.4
+      ],
+      "arm_mm": [
+        195.4,
+        6.1
+      ],
+      "would_miss_mm": 5.3,
+      "opens_deg": 180.0,
+      "table_mm": -0.7,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:24:04",
+      "camera_mm": [
+        149.5,
+        85.1
+      ],
+      "arm_mm": [
+        156.5,
+        90.1
+      ],
+      "would_miss_mm": 5.2,
+      "opens_deg": 208.0,
+      "table_mm": -3.0,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:25:08",
+      "camera_mm": [
+        207.4,
+        53.7
+      ],
+      "arm_mm": [
+        209.0,
+        53.1
+      ],
+      "would_miss_mm": 5.1,
+      "opens_deg": 196.0,
+      "table_mm": 2.6,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:26:15",
+      "camera_mm": [
+        101.6,
+        119.8
+      ],
+      "arm_mm": [
+        109.2,
+        129.9
+      ],
+      "would_miss_mm": 8.3,
+      "opens_deg": 228.0,
+      "table_mm": -4.4,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:27:20",
+      "camera_mm": [
+        216.9,
+        -34.7
+      ],
+      "arm_mm": [
+        217.8,
+        -36.6
+      ],
+      "would_miss_mm": 4.5,
+      "opens_deg": 172.0,
+      "table_mm": 3.5,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:28:24",
+      "camera_mm": [
+        152.5,
+        -66.7
+      ],
+      "arm_mm": [
+        160.0,
+        -71.6
+      ],
+      "would_miss_mm": 4.8,
+      "opens_deg": 158.0,
+      "table_mm": -3.7,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:29:30",
+      "camera_mm": [
+        155.2,
+        127.7
+      ],
+      "arm_mm": [
+        158.4,
+        131.3
+      ],
+      "would_miss_mm": 1.9,
+      "opens_deg": 218.0,
+      "table_mm": 0.9,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:30:37",
+      "camera_mm": [
+        155.6,
+        -101.2
+      ],
+      "arm_mm": [
+        158.8,
+        -106.8
+      ],
+      "would_miss_mm": 2.5,
+      "opens_deg": 148.0,
+      "table_mm": -1.5,
+      "set_down_mm": 12.0
+    },
+    {
+      "time": "2026-12-25T21:31:41",
+      "camera_mm": [
+        190.8,
+        6.3
+      ],
+      "arm_mm": [
+        196.1,
+        6.3
+      ],
+      "would_miss_mm": 0.9,
+      "opens_deg": 180.0,
+      "table_mm": -0.7,
+      "set_down_mm": 12.0
+    }
+  ]
+}
