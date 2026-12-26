@@ -20,6 +20,8 @@ aim test's results; `aim_2026-12-24.json` has the ones from before the new gripp
 
 ## What may move
 
+- Every program that moves the arm (`pick.py`, `aim_test.py`, `control/drive_real.py`) first asks whether the
+  saved rest position is the one you want, and lets you pick a new one by hand (`ask_rest.py`, `rest.json`).
 - Free to move: the phone and tripod (worked out again from every picture), the creeper, the arm's joints.
 - Must stay: the 4 markers and the arm's base, relative to each other. A moved marker shows up as a
   warning. A moved base shows up nowhere: redo `touch_markers.py` if it shifts.
@@ -68,7 +70,8 @@ To do, in this order (2026-12-24):
 - [x] `pick.py`: all 8 spots (A), then look at `placed.json`: are the misses steady enough to rely on?
       Yes: 8 of 8, no misses, no touching the table. The camera is 2 to 13 mm off; knowing the other spots, the arm
       aims within 1 to 8 mm of the middle, and the jaw has 12 mm of room. G no longer measures, only A does
-- [ ] The bar and the cylinder, the orange blocks, and placing where asked
+- [x] Placing where asked: click a spot in `pick.py`, then G. On the real arm: 5 of 5, 2 to 10 mm from the click
+- [ ] Telling objects and colours apart: the bar, the cylinder, the orange blocks
 - [ ] The creeper. Then reinforcement learning
 
 `drive_real.py` keeps the whole arm off the table, not just the fingers. Until the table is measured that's 21 mm up

@@ -12,16 +12,24 @@ import mujoco
 import numpy as np
 
 import drive_real
-from drive_real import CLEAR, JOINTS, READY_CLEAR, PoseCheck, floor, raised, step_targets
+from drive_real import CLEAR, JOINTS, PoseCheck, floor, step_targets
 from joints import NAMES, SIM_MODEL, load_calibration, to_rad
 
-fails = 0
+fails, READY_CLEAR = 0, 30.0
 
 
 def check(ok, what):
     global fails
     print(("  ok   " if ok else "  FAIL ") + what)
     fails += not ok
+
+
+def raised(ready, check):
+    """The sim's ready pose with the shoulder leaned back until it's well clear of the table: a place to start from."""
+    ready = ready.copy()
+    while check.above(ready) < READY_CLEAR:
+        ready[1] -= np.radians(1)
+    return ready
 
 
 class Arm:
@@ -68,6 +76,13 @@ for name, table in (("measured, 14 mm high and tilted", lambda p: 14 + 0.03 * (p
         q = q + (targets - q) * 0.6
         least = min(least, poses.above(q))
     check(np.abs(q - ready).max() < 0.02 and least > CLEAR - 1, "  R gets back to it from there, without going lower")
+    rest = np.clip(np.radians([-79.1, -28.3, 98, 74.1, 0, 0]), Arm.low, Arm.high)      # the user's, 2026-12-25
+    for _ in range(400):
+        targets, _ = step_targets(targets, q, {}, True, rest, 0.05, Arm, poses)
+        q = q + (targets - q) * 0.6
+        least = min(least, poses.above(q))
+    check(np.abs(q - rest).max() < 0.02 and least > CLEAR - 1, "  and to a rest position picked by hand")
+    q = targets = ready.copy()
     # From too low, it can still go up
     low = next(q for s in np.linspace(0, 1, 200)
                if poses.above(q := ready + s * np.array([0, 1.2, 0.3, 0, 0, 0])) < CLEAR - 2)

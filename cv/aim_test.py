@@ -45,7 +45,8 @@ from find_blocks import HEIGHT as CUBE, find_blocks  # noqa: E402
 from find_object import camera_position, lifted  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
 from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
-from rest import REST, Rest  # noqa: E402
+from ask_rest import ask_rest  # noqa: E402
+from rest import REST, Rest, past_limit  # noqa: E402
 import table as tables  # noqa: E402
 from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting, where, write  # noqa: E402
@@ -67,21 +68,6 @@ BACK_UP = 16.0                  # mm: if it does get that low, it goes this much
 TOLD_LEAST = 0.0                # mm: nor is it ever told to go lower than this, sag and all
 SPOTS = 6                       # tries to do, in different places
 GRIP_REACH = np.radians(8)      # how far past where it met something the jaw is told to go, to keep pushing
-LIMP_SPARE = np.radians(25)     # a limp arm folds past its limits (the elbow by 7 deg), and RealArm.hold() eases it
-                                # back. Further than this it can't go, so the reading itself must be wrong
-PAST = (("base", "turned too far right", "turned too far left"),      # joint, past its low limit, past its high one
-        ("shoulder", "leaning too far back", "leaning too far forward"),
-        ("elbow", "too straight", "bent too far"), ("wrist", "bent too far up", "bent too far down"),
-        ("wrist roll", "turned too far", "turned too far"))
-
-
-def past_limit(angles, low, high):
-    """What to tell the user if a joint reads further past its limit than it can go, or None."""
-    for (name, under, over), q, a, b in zip(PAST, angles, low, high):
-        by = max(a - q, q - b)
-        if by > LIMP_SPARE:
-            return f"The {name} is {under if q < a else over}, by {np.degrees(by):.0f} deg. It can't really go that far, so its zero is off."
-    return None
 
 
 class Driver(threading.Thread):
@@ -538,6 +524,9 @@ def main():
         try:
             arm = RealArm(args.port)
             arm.configure()
+            if not ask_rest(arm):
+                arm.close()
+                return
             driver = Driver(arm)
         except BusError as e:
             sys.exit(f"ERROR: {e}")

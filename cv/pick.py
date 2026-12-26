@@ -2,11 +2,12 @@
 
     control\\run.bat ..\\cv\\pick.py --port COM3
 
-Close the other camera and drive windows first. Only the green cube on the table. Nothing moves until
-you press a key:
+Close the other camera and drive windows first. Only the green cube on the table. It asks where the arm
+should rest first. Nothing moves until you press a key:
 
     T        motors on / off. Off makes the arm go limp: HOLD IT FIRST
-    G        grab the cube and set it down on the next spot, once
+    click    where to put the cube: draws a square there. Nothing moves yet
+    G        grab the cube and put it on that square, or on the next spot if you haven't clicked
     A        all: go to every spot, and measure at each how far off the camera's aim is
     Space    STOP: hold exactly where it is. The gripper stops squeezing too
     B        after a stop: go back to where it rests, or where it started if you never chose a place
@@ -39,15 +40,17 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "control"))
-from aim_test import AGREE, LOST, SEEN, SEEN_FOR, Driver, draw_cube, lines, past_limit, the_cube  # noqa: E402
+from aim_test import AGREE, LOST, SEEN, SEEN_FOR, Driver, draw_cube, lines, the_cube  # noqa: E402
+from ask_rest import ask_rest  # noqa: E402
 from bus import BusError  # noqa: E402
-from find_blocks import find_blocks  # noqa: E402
+from find_blocks import SHAPES, find_blocks, placed  # noqa: E402
+from find_object import AREA  # noqa: E402
 from find_markers import MarkerFinder  # noqa: E402
 from find_object import camera_position  # noqa: E402
 from joints import TORQUE_LIMIT  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
 from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
-from rest import REST, Rest  # noqa: E402
+from rest import REST, Rest, past_limit  # noqa: E402
 from table import TABLE, NotMeasured, measured  # noqa: E402
 from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting  # noqa: E402
@@ -81,6 +84,9 @@ FIRST_GUESS = 5.0               # mm: the arm lands about this much short, from 
 NEARBY = 70.0                   # mm: how far one measured miss says something about its surroundings
 BY_EYE = 0.3                    # how much a try by eye counts, against 1 for a measured one
 FAR_OFF = 30.0                  # mm: a bigger miss than this can't be right
+NEAREST, FARTHEST = 130.0, 250.0        # mm of reach where it may be put: the table is measured to 280
+IN_VIEW = 25.0                  # mm inside the edge of where the camera looks for it
+THERE = 5.0                     # mm: closer to where it already is than this and there's nothing to do
 SPOTS = [(r * np.cos(np.radians(a)), r * np.sin(np.radians(a))) for r, a in
          ((195, 0), (180, 28), (215, 16), (170, 48), (220, -8), (175, -22), (205, 38), (190, -32))]
 
@@ -99,7 +105,7 @@ class Aim:
 
     def miss(self, seen):
         seen = np.asarray(seen, float)
-        total, weights = 0.2 * FIRST_GUESS * seen / np.hypot(*seen), 0.2
+        total, weights = 0.2 * FIRST_GUESS * seen / max(np.hypot(*seen), 1.0), 0.2
         for t, arm, count in [(t, t["arm_mm"], 1) for t in self.tries] + \
                              [(t, t["joints_say_mm"][:2], BY_EYE) for t in self.by_eye]:
             w = count * np.exp(-np.sum((seen - t["camera_mm"]) ** 2) / (2 * NEARBY ** 2))
@@ -147,6 +153,7 @@ class Pick:
         self.recent, self.cube, self.camera = deque(), None, None
         self.state, self.job, self.doing, self.note = "ready", None, "", ""      # ready, working, stopped
         self.home, self.sag, self.done, self.now = None, np.zeros(3), 0, 0.0
+        self.target = None                      # where the user clicked, as the camera sees it, mm
         self.log = lambda text: None            # what it feels, for working out what went wrong
 
     # ------------------------------------------------------------------ keys and pictures
@@ -186,6 +193,34 @@ class Pick:
         d.set_torque(True)
         self.note = "Motors on. Let go slowly."
 
+    def put_at(self, seen):
+        """A click: put the cube there next. Only marks it, G starts."""
+        if self.state == "working":
+            return
+        if not callable(self.table):
+            self.note = self.table
+            return
+        seen = np.asarray(seen, float)
+        why = self._cant_put(seen)
+        self.target = None if why else seen
+        self.note = why or "The cube goes on the yellow square. Click somewhere else to change it."
+
+    def _cant_put(self, seen):
+        """Why the cube can't go there, or None."""
+        spot = seen + self.aim.miss(seen)
+        r = float(np.hypot(*spot))
+        if r > FARTHEST:
+            return f"Too far out: that's {r:.0f} mm from the arm, and {FARTHEST:.0f} is the most. Click closer in."
+        if r < NEAREST:
+            return f"Too close: that's {r:.0f} mm from the arm, and {NEAREST:.0f} is the least. Click further out."
+        if any(not a + IN_VIEW < v < b - IN_VIEW for v, (a, b) in zip(seen, AREA)):
+            return "The camera doesn't look for the cube there. Click nearer the middle."
+        try:
+            self._ways(spot, np.arctan2(spot[1], spot[0]), 0.0)
+        except CantReach as e:
+            return f"{e} Click somewhere else."
+        return None
+
     def start(self, times=1, measure=True):
         """measure: squeeze it once more after setting it down, to learn how far off the camera is there."""
         if not callable(self.table):
@@ -198,6 +233,8 @@ class Pick:
             pass
         elif self.cube is None:
             self.note = "Can't see the cube steadily yet. Keep the arm and your hands out of the way."
+        elif not measure and self.target is not None and np.hypot(*(self.cube.centre - self.target)) < THERE:
+            self.note = "The cube is already there. Click somewhere else."
         else:
             self.reach.place_phone(self.camera)
             self.home = self.driver.goal.copy() if self.rest.pose is None else self.rest.pose.copy()
@@ -260,7 +297,9 @@ class Pick:
         if self.cube is None:
             go = "B = go to where it rests, " if self.rest.away(self.driver.goal) else ""
             return f"Looking for the cube... {go}R = choose where it rests", YELLOW
-        return "Ready. Hands clear, then G = grab once, A = all spots", GREEN
+        if self.target is not None:
+            return "Ready. Hands clear, then G = put it on the yellow square", GREEN
+        return "Ready. Click where to put it. Or G = next spot, A = all spots", GREEN
 
     # ------------------------------------------------------------------ moving
 
@@ -449,7 +488,8 @@ class Pick:
     def _rounds(self, cube, times, measure=True):
         at, along, room = cube.centre + self.aim.miss(cube.centre), cube.along, ROOM
         for n in range(times):
-            spot = self._next_spot(at)
+            target = None if measure else self.target
+            spot = self._next_spot(at) if target is None else target + self.aim.miss(target)
             self.doing = f"Grabbing the cube ({n + 1} of {times})" if times > 1 else "Grabbing the cube"
             opens = self._ways(at, along, room)[0]
             xy, height = yield from self._squeeze(at, opens, room)
@@ -473,6 +513,15 @@ class Pick:
                 yield from self._home()
                 self.done += 1
                 self.note = f"{self.done} placed."
+                if target is not None:
+                    self.target = None
+                    self.doing = "Looking where it ended up"
+                    self.recent.clear()
+                    self.cube, since = None, self.now
+                    while self.cube is None and self.now - since < 5:
+                        yield
+                    self.note = f"{self.done} placed, but the camera can't see it." if self.cube is None else \
+                        f"{self.done} placed, {np.hypot(*(self.cube.centre - target)):.0f} mm from where you clicked."
                 return
 
             self.doing = "Squeezing it square, to measure where it is"
@@ -519,6 +568,15 @@ class Pick:
             except CantReach:
                 continue
         raise Trouble("No free spot to set it down on. Move the cube to the middle.")
+
+
+def draw_target(out, target, table, scale):
+    """Where the cube will go: its base, on the table."""
+    base = placed(SHAPES["cube"][0], target, np.arctan2(target[1], target[0]))
+    px = (table.pixel(np.vstack([base, target])) * scale).round().astype(int)
+    cv2.polylines(out, [px[:4]], True, (0, 0, 0), 5, cv2.LINE_AA)
+    cv2.polylines(out, [px[:4]], True, YELLOW, 3, cv2.LINE_AA)
+    cv2.drawMarker(out, px[4].tolist(), YELLOW, cv2.MARKER_CROSS, 12, 2, cv2.LINE_AA)
 
 
 class Recorder:
@@ -575,6 +633,9 @@ def main():
             arm = GentleArm(args.port)
             arm.configure()
             arm.limit_jaw(OPENS)
+            if not ask_rest(arm):
+                arm.close()
+                return
             driver = Driver(arm)
         except BusError as e:
             sys.exit(f"ERROR: {e}")
@@ -612,7 +673,8 @@ def loop(cam, finder, driver, pick):
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     cv2.imshow(WINDOW, waiting(cam))
     room, number, picture, found, table, told = screen_room(), 0, None, {}, None, None
-    record = Recorder()
+    record, clicks = Recorder(), []
+    cv2.setMouseCallback(WINDOW, lambda event, x, y, *_: event == cv2.EVENT_LBUTTONDOWN and clicks.append((x, y)))
     while True:
         new, number = cam.read(number)
         if new is not None:
@@ -629,11 +691,17 @@ def loop(cam, finder, driver, pick):
         record(time.monotonic(), new, pick, table)
         if picture is not None:
             shown = draw(picture, finder, found, table, None, room, pick.cube, "cube", draw_cube)
+            scale = shown.shape[1] / picture.shape[1]
+            if clicks and table is not None:
+                pick.put_at(table.mm([np.array(clicks[-1]) / scale])[0])
+            if pick.target is not None and table is not None:
+                draw_target(shown, pick.target, table, scale)
             rows = [pick.headline(), (pick.note, WHITE)]
             if cam.age() > 2:
                 rows.append(("No picture from the phone: keep the page open", RED))
             lines(shown, rows)
             cv2.imshow(WINDOW, shown)
+        clicks.clear()
         if (pick.state, pick.doing, pick.note) != told:
             told = pick.state, pick.doing, pick.note
             print(f"{pick.state}: {pick.doing or pick.headline()[0]} | {pick.note}", flush=True)

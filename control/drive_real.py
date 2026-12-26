@@ -9,8 +9,10 @@ into the table or into itself isn't sent. Everything past the shoulder stays CLE
 measured by cv/aim_test.py --table. Where it wasn't measured it stays higher, and higher still the
 further out it reaches, since the arm droops more there.
 
+It asks where the arm should rest before anything else.
+
     Space   stop: hold exactly where it is
-    R       back to the ready pose, at jog speed
+    R       to the rest position, at jog speed. The jaw stays as it is
     T       torque on / off. Off makes the arm go limp: SUPPORT IT FIRST
     Esc     quit. The arm keeps holding; run this again, or press T before quitting to let it go limp
 
@@ -30,14 +32,15 @@ sys.path.insert(0, str(HERE.parent / "sim"))
 sys.path.insert(0, str(HERE.parent / "cv"))
 from drive import JOG_SPEED, JOINTS, KEYMAP, key_label  # noqa: E402  (the sim's keys and speed)
 
+from ask_rest import ask_rest  # noqa: E402
 from bus import BusError  # noqa: E402
 from joints import NAMES, SIM_MODEL  # noqa: E402
 from real_arm import TORQUE_PCT, RealArm  # noqa: E402
+from rest import REST, Rest  # noqa: E402
 from table import NotMeasured, measured, places  # noqa: E402
 
 assert JOINTS == NAMES, "sim/drive.py and control/joints.py list the joints differently"
 LEAD = np.radians(10)        # a target may run this far ahead of its joint (the jaw's squeeze)
-READY_CLEAR = 30.0           # mm: the sim's ready pose is 4 mm above the table; the real one leans back to this
 CLEAR = 3.0                  # mm between the arm and the table
 UNKNOWN, AT = 18.0, 200.0    # mm: how much the arm might droop this far out, where the table wasn't measured. It grows with
                              # the square of the reach: the weight pulls harder, and the same tilt drops the end more
@@ -92,19 +95,11 @@ class PoseCheck:
         return (low >= CLEAR or self.above(target) > self.above(was)) and self.depth(target) <= self.depth(now) + 1e-5
 
 
-def raised(ready, check):
-    """The ready pose with the shoulder leaned back until it's well clear of the table."""
-    ready = ready.copy()
-    while check.above(ready) < READY_CLEAR:
-        ready[1] -= np.radians(1)
-    return ready
-
-
-def step_targets(targets, angles, pressed, homing, ready, frame, arm, check):
+def step_targets(targets, angles, pressed, homing, rest, frame, arm, check):
     """New targets from the keys held (or from homing), clamped and checked. Returns (targets, note)."""
     rate = np.array([pressed.get(j, 0) for j in JOINTS], float) * JOG_SPEED * frame
     if homing:
-        rate = np.clip(ready - targets, -JOG_SPEED * frame, JOG_SPEED * frame)
+        rate = np.clip(rest - targets, -JOG_SPEED * frame, JOG_SPEED * frame)
     if not rate.any():
         return targets, ""
     want = np.clip(targets + rate, arm.low, arm.high)
@@ -130,14 +125,16 @@ def main():
 
     m = mujoco.MjModel.from_xml_path(str(SIM_MODEL))
     d = mujoco.MjData(m)
-    ready = m.key("ready").qpos[:6].copy()
     table, about = floor()
     check = PoseCheck(m, table)
-    ready = raised(ready, check)
 
     try:
         arm = RealArm(args.port)
         arm.configure()
+        if not ask_rest(arm, "R"):
+            arm.close()
+            return
+        rest = np.clip(Rest(REST).pose, arm.low, arm.high)
         torque_on = arm.torque_is_on()
         if torque_on:
             arm.hold()                       # already holding: make sure the goals are where it is
@@ -191,7 +188,8 @@ def main():
         elif key == glfw.KEY_SPACE:
             targets, ui["homing"], ui["note"] = angles.copy(), False, "Stopped: holding here."
         elif key == glfw.KEY_R and ui["torque"]:
-            ui["homing"], ui["note"] = True, "Going to the ready pose..."
+            rest[JOINTS.index("gripper")] = targets[JOINTS.index("gripper")]       # don't drop what it holds
+            ui["homing"], ui["note"] = True, "Going to the rest position..."
         elif key == glfw.KEY_T:
             set_torque(not ui["torque"])
             targets = angles.copy()
@@ -200,7 +198,7 @@ def main():
     glfw.set_scroll_callback(window, on_scroll)
     glfw.set_key_callback(window, on_key)
 
-    keys_names = JOINTS + ["stop, hold here", "ready pose", "torque on / off", "quit (keeps holding)"]
+    keys_names = JOINTS + ["stop, hold here", "rest position", "torque on / off", "quit (keeps holding)"]
     keys_text = [f"{key_label(a)} / {key_label(b)}" for a, b in KEYMAP.values()] + ["Space", "R", "T", "Esc"]
     last = glfw.get_time()
     while not glfw.window_should_close(window):
@@ -216,11 +214,11 @@ def main():
                        for j, (a, b) in KEYMAP.items()}
             if any(pressed.values()):
                 ui["homing"] = False
-            targets, note = step_targets(targets, angles, pressed, ui["homing"], ready, frame, arm, check)
+            targets, note = step_targets(targets, angles, pressed, ui["homing"], rest, frame, arm, check)
             if note:
                 ui["note"] = note
-            if ui["homing"] and np.abs(targets - ready).max() < np.radians(0.5):
-                ui["homing"], ui["note"] = False, "At the ready pose."
+            if ui["homing"] and np.abs(targets - rest).max() < np.radians(0.5):
+                ui["homing"], ui["note"] = False, "At the rest position."
             try:
                 targets = arm.write(targets)
             except BusError:
