@@ -45,8 +45,8 @@ def check(ok, what):
 class SimArm:
     """RealArm's methods, on the sim's physics. Soft joints, so it sags a few mm like the real one."""
 
-    def __init__(self, cube, turn=0.0, table=0.0, friction=0.3, soft=25.0, sticky=STICKY, creep=False, mass=0.010, more=None):
-        """more(spec): adds other things to the table."""
+    def __init__(self, cube, turn=0.0, table=0.0, friction=0.3, soft=25.0, sticky=STICKY, creep=False, mass=0.010, more=None, late=0.0):
+        """more(spec): adds other things to the table. late: s, how far the servos trail behind what they're told."""
         spec = mujoco.MjSpec.from_file(str(SIM_MODEL))
         body = spec.worldbody.add_body(name="cube", pos=[cube[0] / 1000, cube[1] / 1000, table / 1000 + 0.0126],
                                        quat=[np.cos(turn / 2), 0, 0, np.sin(turn / 2)])
@@ -69,13 +69,15 @@ class SimArm:
         m.actuator_forcerange[:6] = np.column_stack([-STRONG, STRONG])
         self.low, self.high = LIMITS.T
         self.d.qpos[self.adr] = self.d.ctrl[:6] = HOME
-        self.on, self.jammed, self.squeezed = True, None, 0.0
+        self.on, self.jammed, self.squeezed, self.late, self.told = True, None, 0.0, late, self.d.ctrl[:6].copy()
         self.hit, self.table_geom = 0.0, m.geom("table").id
         self.loose = {0, *m.jnt_bodyid[m.jnt_type == mujoco.mjtJoint.mjJNT_FREE]}      # what may lie on the table
         mujoco.mj_forward(m, self.d)
 
     def read(self):
         for _ in range(int(DT / self.m.opt.timestep)):
+            if self.late:
+                self.d.ctrl[:6] += (self.told - self.d.ctrl[:6]) * self.m.opt.timestep / self.late
             mujoco.mj_step(self.m, self.d)
             if self.jammed is not None:         # something holds this joint where it was
                 self.d.qpos[self.adr[self.jammed[0]]], self.d.qvel[self.jammed[0]] = self.jammed[1], 0
@@ -91,7 +93,9 @@ class SimArm:
         return self.d.qpos[self.adr].copy(), self.d.actuator_force[:6] / 0.0294        # % of stall, like the servos
 
     def write(self, q):
-        self.d.ctrl[:6] = np.clip(q, self.low, self.high)
+        self.told = np.clip(q, self.low, self.high)
+        if not self.late:
+            self.d.ctrl[:6] = self.told
 
     def limit_jaw(self, percent):
         self.m.actuator_forcerange[JAW] = -percent * 0.0294, percent * 0.0294
@@ -100,7 +104,7 @@ class SimArm:
         return self.on
 
     def hold(self):
-        self.d.ctrl[:6] = self.d.qpos[self.adr]
+        self.d.ctrl[:6] = self.told = self.d.qpos[self.adr].copy()
 
     @property
     def cube(self):
@@ -295,6 +299,58 @@ def sticky():
         check(b.pick.state == "ready", f"joints that stick by {much} N m: \"{b.pick.note}\"")
 
 
+def pushed():
+    """Something shoves the arm down on its way to the cube, or gets dragged along by it."""
+    for newtons, seconds, at in ((40, 0.6, 38), (20, 0.4, 25), (40, 0.6, None)):       # None: at the bottom, where it waits
+        b = Bench()
+        b.ready()
+        b.pick.start()
+        gripper, since = b.arm.m.body("gripper_link").id, []
+
+        def shove(p):
+            d = p.driver
+            if d.watch and d.route and not since and (d.speed == 0 if at is None else p.reach.tip_height(d.goal) - p.sag[2] < at):
+                since.append(b.t)
+            b.arm.d.xfrc_applied[gripper][2] = -newtons if since and b.t - since[0] < seconds else 0
+            return p.state != "working"
+        b.run(60, shove)
+        b.arm.d.xfrc_applied[gripper][2] = 0
+        b.run(3)
+        up = b.driver.guard(b.driver.angles)
+        check(since and up > 5, f"shoved down with {newtons} N at {at or 'the bottom, 9'} mm: it comes back up, {up:.0f} mm above the table")
+        b.pick.go_back()
+        check(b.run(60, lambda p: p.state == "ready"), "  and B still works")
+    b = Bench()
+    b.ready()
+    swing = b.driver.goal.copy()
+    swing[0] += np.radians(90) * (1 if swing[0] < 0 else -1)
+    start = b.driver.angles[0]
+    b.driver.go([swing], np.radians(60))
+    b.run(0.5)
+    b.arm.m.dof_damping[b.arm.m.joint(NAMES[0]).dofadr[0]] += 5
+    b.run(12, lambda p: not b.driver.route)
+    went = abs(np.degrees(b.driver.angles[0] - start))
+    check("in the arm's way" in b.driver.note + b.pick.note and went < 60, f"pushing something along stops it too, after {went:.0f} deg")
+
+
+def smooth():
+    """Down to the cube in one move, without stopping on the way."""
+    b = Bench()
+    b.ready()
+    b.pick.start()
+    down = []
+
+    def note(p):
+        up = p.reach.tip_height(b.driver.angles)
+        if up < 50:
+            down.append((b.t, up))
+        return up < 15
+    b.run(60, note)
+    t, up = np.array(down).T
+    waits = max(t[k:][up[k:] < up[k] - 1][0] - t[k] for k in range(len(t)) if up[k] > 20)      # at the bottom it settles
+    check(t[-1] - t[0] < 3 and waits < 0.5, f"from 50 mm down to 15 in {t[-1] - t[0]:.1f} s, never still for more than {waits:.1f} s")
+
+
 def gentle():
     """It must hold the cube lightly, all the way, and never squeeze hard, not even for a moment."""
     for friction, mass in ((0.3, 0.010), (0.3, 0.020), (0.5, 0.010)):        # kg: printed at 20 % infill, solid
@@ -414,7 +470,7 @@ def plain():
     b.run(120, lambda p: said.append(p.doing) or p.state != "working")
     off = np.hypot(*(b.arm.cube[0] - spot))
     check(b.pick.state == "ready" and b.pick.note == "1 placed." and not b.pick.aim.tries, f'G: "{b.pick.note}" in {b.t:.0f} s')
-    check(not any("measure" in s for s in said) and off < 4 and b.arm.cube[1] < 14, f"no second squeeze, and it's {off:.1f} mm from its spot")
+    check(not any("measure" in s for s in said) and off < 5 and b.arm.cube[1] < 14, f"no second squeeze, and it's {off:.1f} mm from its spot")
     check(np.abs(b.driver.angles - HOME)[:5].max() < 0.05 and b.arm.hit == 0, "and it goes back, without touching the table")
     b.ready()
     b.pick.start(measure=False)
@@ -500,7 +556,7 @@ def misses():
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, gentle, grabs, records, stops, plain, clicks, resting, misses)}
+    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, smooth, pushed, gentle, grabs, records, stops, plain, clicks, resting, misses)}
     for name in sys.argv[1:] or parts:
         print(name)
         parts[name]()

@@ -94,8 +94,9 @@ def match(patch, area, kind, start, camera):
 
     at = max((np.array([*start, t]) for t in np.arange(0, same or 0.1, np.radians(10))), key=overlap)
     best, step = overlap(at), np.array([3.0, 3.0, np.radians(6) if same else 0.0])
+    ways = [way for way in np.vstack([np.eye(3), -np.eye(3)]) if same or not way[2]]        # turning a round one does nothing
     while step[0] > 0.05:
-        moves = [at + step * way for way in np.vstack([np.eye(3), -np.eye(3)])]
+        moves = [at + step * way for way in ways]
         scores = [overlap(m) for m in moves]
         if max(scores) > best:
             best, at = max(scores), moves[int(np.argmax(scores))]
