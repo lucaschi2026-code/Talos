@@ -29,6 +29,7 @@ steps don't bring it lower, it has touched something and goes back up.
 import argparse
 import json
 import sys
+import threading
 import time
 from collections import deque
 from datetime import datetime
@@ -57,8 +58,10 @@ from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, w
 
 OUT = HERE / "placed.json"
 WINDOW = "Talos: grab and place"
-CRUISE, SLOW, OPENING, CLOSING = np.radians([30, 8, 40, 12])    # rad/s for the fastest joint: up high, near the
-                                # table, the jaw
+CRUISE, SLOW, OPENING, CLOSING = np.radians([45, 8, 40, 12])    # rad/s for the fastest joint: up high, near the
+                                # table, the jaw. At 60 up high it'd hit something in its way twice as hard as at 30,
+                                # and at 45 a third harder, for 1 s more a block (2026-12-26, in simulation)
+FASTEST = 1000                  # counts/s, 88 deg/s: what the servos may do. They have to be able to catch up
 SIDE = 25.0                     # mm: the cube
 FACE = 0.5                      # mm: the fixed finger's face is this far behind the fingertips' middle
 OPEN = np.radians(60)           # the moving finger is then above the cube's top, so it can't land on it
@@ -66,25 +69,42 @@ ROOM = 12.0                     # mm left between the fixed finger and the cube 
 ROOM_KNOWN = 6.0                # mm, when the arm put it there itself
 BACK_OFF = 5.0                  # mm the fixed finger steps back after letting go, so it doesn't drag the cube up
 HOVER = 60.0                    # mm: fingertips above the table
-NEAR = 34.0                     # mm: from here down it goes in steps, feeling for the table
-STEP = 3.0                      # mm
+NEAR = 34.0                     # mm: from here down it feels for the table
+DROP, LAND, BRAKE = 70.0, 10.0, 80.0    # mm/s of the fingertips on the way down: at most, and at the bottom; mm/s^2: how it slows
+BEFORE = 10.0                   # mm above NEAR where it notes how long the fingertips take to follow
+STEP = 3.0                      # mm between the poses on the way down, to keep it straight
+FELT = 6.0                      # mm: told to go down this much ... Joints that stick stay behind for up to 4
 LOW = 12.0                      # mm: the tip point above the table when it grabs. The finger's edge reaches 3 mm below
                                 # that point
 LOWER = 9.0                     # mm: the same for the second try, if the jaw closed on nothing
 TOUCH = 3.0                     # mm: fingertips this much higher than they should be ...
-STUCK = 1.0                     # mm: ... and the last step down moved them less than this: they're on something
+STUCK = 1.0                     # mm: ... and moved less than this meanwhile: they're on something
 HELD = np.radians([14, 50])     # jaw angle with the cube in it
+ON_TOP, OVER = np.radians(31), 7.0      # stopping before this, the moving finger came down on the cube's top instead of
+                                # beside it: the real one holds at 18 to 24 deg (2026-12-26). Then it goes this many mm over
 HOLDING, CLOSES, OPENS = 15, 15, 20     # % of its strength the jaw's motor may use. 10 % is about 5 N at the
                                 # fingertips; the cube weighs 0.1 to 0.2 N
 STOPPED, STOPPED_FOR = np.radians(0.3), 0.12    # the jaw moving less than this in this many s has met something
+FREELY, PUSHES = np.radians([40, 30])   # rad/s: the jaw closes this fast until it could meet the cube, and then this fast
+                                # while it only pushes it towards the fixed finger. That takes almost no force
+MEETS, SQUEEZES = np.radians([46, 34])  # jaw angle where it could meet a cube that's 8 mm off, and where it starts to
+                                # squeeze it. From there on it's CLOSING, so it isn't squeezed harder than that gives
+RIDES, FROM = 3.5, np.radians(42)       # mm, rad: the fingertips going up this much while the jaw closes, from there on, means it's
+                                # pressing down on the block's top. In a good grip they rise 1 mm, or 3 if it leans (in simulation)
 EMPTY = np.radians(3)           # the jaw closing to less than this means there's nothing in it
 SLIPPED = np.radians(3)         # the jaw closing this much further than where it met the cube means it's gone
-TRIMS, TRIM_TO, SAG_MOST = 4, 0.8, 14.0         # sag: goes at it, until within this many mm, and never more than this
+NEARLY, NEARLY_FOR = 0.5, 0.1    # mm, s: fingertips going up or down less than this in this long have about stopped
+TRAILS, FOLLOW = 0.2, 0.3       # s: the joints follow at most about this late; a small move takes at least this long
+GOOD = 1.5                      # mm: at the bottom, this close to the height it should be is fine
+SAG_MOST = 14.0                 # mm: it makes up for no more sag than this
+CALM, CALM_FOR = 1.0, 0.1       # mm, s: moving less than this in this long, the fingertips are where they'll stay, to a mm
+CLOSE_BY = 3.0                  # mm: this near its place sideways it can come down, if it knows how low it'll hang
 FIRST_GUESS = 5.0               # mm: the arm lands about this much short, from the tries by eye (cv/aim.json)
 NEARBY = 70.0                   # mm: how far one measured miss says something about its surroundings
 BY_EYE = 0.3                    # how much a try by eye counts, against 1 for a measured one
 FAR_OFF = 30.0                  # mm: a bigger miss than this can't be right
 NEAREST, FARTHEST = 130.0, 250.0        # mm of reach where it may be put: the table is measured to 280
+RISE = 50.0                     # mm/s of the fingertips on the way up, at most: faster, and what's in the jaw can slide out
 IN_VIEW = 25.0                  # mm inside the edge of where the camera looks for it
 THERE = 5.0                     # mm: closer to where it already is than this and there's nothing to do
 SPOTS = [(r * np.cos(np.radians(a)), r * np.sin(np.radians(a))) for r, a in
@@ -146,13 +166,17 @@ class Pick:
         self.driver, self.reach, self.aim, self.table = driver, reach, aim, table
         self.rest, lowest = Rest(rest), Fingertip()
         if callable(table):
-            def guard(q):
-                p = lowest(q)[0]
+            asking = threading.Lock()
+
+            def guard(q):               # the driver's thread asks all the time, and the job now and then
+                with asking:
+                    p = lowest(q)[0]
                 return p[2] - table(p)
             driver.guard = guard
         self.recent, self.cube, self.camera = deque(), None, None
         self.state, self.job, self.doing, self.note = "ready", None, "", ""      # ready, working, stopped
         self.home, self.sag, self.done, self.now = None, np.zeros(3), 0, 0.0
+        self.hung, self.guessed = None, False   # where it last came down, and the sag there; whether self.sag comes from that
         self.touch, self.sag_most, self.slipped = TOUCH, SAG_MOST, SLIPPED
         self.floor = 0.0                        # mm above the table that heights count from
         self.target = None                      # where the user clicked, as the camera sees it, mm
@@ -312,9 +336,15 @@ class Pick:
 
     # ------------------------------------------------------------------ moving
 
-    def _move(self, stops, speed=CRUISE):
-        self.driver.go(stops, speed)
+    def _move(self, stops, speed=CRUISE, watch=None, stop=True):
+        """stop=False: it doesn't wait for the arm to come to rest, so the next move follows right on."""
+        yield from self._no_note()
+        self.driver.go(stops, speed, watch)
         yield
+        if not stop:
+            while self.driver.route or self.driver.note:        # a note: it stopped by itself, and tick() deals with that
+                yield
+            return
         while not self.driver.settled():
             yield
         d = self.driver
@@ -330,72 +360,164 @@ class Pick:
         """How far the joints say the fingertips are from there, mm."""
         return np.array([*xy, self.table(xy) + self.floor + height]) - self.reach.tip(self.driver.angles)[0]
 
-    def _travel(self, goal):
+    def _no_note(self):
+        """If the driver has just stopped by itself, let tick() see why, before the next move wipes that out."""
+        while self.driver.note:
+            yield
+
+    def _travel(self, goal, stop=True):
         """Straight there if that stays up high, or folded up and round."""
         now = self.driver.goal.copy()
         high = min(self.reach.tip(now + (goal - now) * k)[0][2] for k in np.linspace(0, 1, 20)) > HOVER - 12
         stops = [now, goal] if high and self.reach.blocked([now, goal]) is None else self.reach.route(now, goal)
-        yield from self._move(stops[1:])
+        yield from self._move(stops[1:], stop=stop)
 
-    def _hover(self, xy, opens, jaw, height=HOVER, trims=TRIMS):
-        """Go above a place, and make up for the sag there."""
-        yield from self._travel(self._pose(xy, height, opens, jaw))
-        for _ in range(trims):
-            short = self._short(xy, height)
-            if np.abs(short).max() < TRIM_TO or np.abs(self.sag + short).max() > self.sag_most:
-                break
+    def _hover(self, xy, opens, jaw, height=HOVER):
+        """Go above a place, and see how far off it hangs there. The way down makes up for that, so it needn't stop here."""
+        yield from self._travel(self._pose(xy, height, opens, jaw), stop=False)
+        axes = 2 if self.guessed else 3         # it may still be coming down if it knows how low it'll hang
+
+        def close_by():
+            return self.guessed and np.hypot(*self._short(xy, height)[:2]) < CLOSE_BY
+
+        while not close_by() and not self._calm(axes):
+            yield
+        if close_by():
+            return
+        short = self._short(xy, height) * (np.arange(3) < axes)
+        self.log(f"above it, {short.round(1)} off with sag {self.sag.round(1)}")
+        if np.abs(self.sag + short).max() < self.sag_most:
             self.sag = self.sag + short
-            yield from self._move([self._pose(xy, height, opens, jaw)], SLOW)
+
+    def _calm(self, axes):
+        """Do the fingertips hardly move any more? Only sideways, if axes is 2."""
+        with self.driver.lock:
+            past = list(self.driver.past)
+        then = [q for t, q in past if t <= past[-1][0] - CALM_FOR]
+        return bool(then) and np.abs(self.reach.tip(past[-1][1])[0] - self.reach.tip(then[-1])[0])[:axes].max() < CALM
+
+    def _guess(self, xy):
+        """How far off it will hang there, going by the last place it came down: lower with the square of the reach."""
+        if self.hung is None:
+            return np.zeros(3)
+        was, sag = self.hung
+        turn, grows = np.arctan2(xy[1], xy[0]) - np.arctan2(was[1], was[0]), (np.hypot(*xy) / np.hypot(*was)) ** 2
+        c, s = np.cos(turn), np.sin(turn)
+        return np.array([c * sag[0] - s * sag[1], s * sag[0] + c * sag[1], min(grows * sag[2], self.sag_most)])
 
     def _down(self, xy, opens, jaw, low, settle=True):
-        """Come down until it's `low`, or touches. Returns the height it got to, and whether it touched."""
-        yield from self._move([self._pose(xy, h, opens, jaw) for h in np.arange(HOVER - 5, NEAR, -5.0)] +
-                              [self._pose(xy, NEAR, opens, jaw)], CRUISE / 2)
-        # The joints stick a little, so they settle higher coming down than they did going up while
-        # hovering. Nothing can be touching yet, so what's off here is that, and gets made up for.
-        short = self._short(xy, NEAR)
-        if np.abs(self.sag + short).max() < self.sag_most:
-            self.sag, short = self.sag + short, np.zeros(3)
-        was, stuck = NEAR - self._short(xy, NEAR)[2], 0
-        for h in np.append(np.arange(NEAR - STEP, low, -STEP), low):
-            yield from self._move([self._pose(xy, h, opens, jaw)], SLOW)
-            now = h - self._short(xy, h)[2]
-            # One step that goes nowhere can be a sticky joint. Two in a row is something in the way
-            stuck = stuck + 1 if now - h + short[2] > self.touch and was - now < STUCK else 0
-            if stuck == 2:
-                self.log(f"touching something {now:.1f} mm up")
-                return now, True
-            was = now
-            if h > low and now < low + 0.5:         # it sagged on the way and is there already
-                self.sag = self.sag + (0, 0, h - low)
-                break
-        if settle:
-            yield from self._settle_at(xy, low, opens, jaw)
+        """Come down until it's `low`, or touches. Returns the height it got to, and whether it touched.
+        settle=False is for setting something down: it can't be put right at the bottom, so that's done just above it."""
+        high = HOVER
+        if not settle:
+            high = NEAR
+            yield from self._move([self._pose(xy, h, opens, jaw) for h in np.append(np.arange(HOVER - 5, NEAR, -5.0), NEAR)], CRUISE / 2)
+            short = self._short(xy, NEAR)
+            if np.abs(self.sag + short).max() < self.sag_most:
+                self.sag = self.sag + short
+        told, touched = yield from self._glide(xy, opens, jaw, high, low, NEAR, self.touch)
+        if touched:
+            return low - self._short(xy, low)[2], True
+        if not settle and self._short(xy, low)[2] < -self.touch:
+            return low - self._short(xy, low)[2], True
+        if told > low:                              # it sagged on the way and is there already
+            self.sag = self.sag + (0, 0, told - low)
+        if settle and (yield from self._settle_at(xy, low, opens, jaw)):
+            self.log("touching something: pushing down does nothing")
+            return low - self._short(xy, low)[2], True
         return low, False
 
+    def _glide(self, xy, opens, jaw, high, low, near, touch):
+        """Down from `high` to `low` in one go, slower and slower, and from `near` on feeling for anything in the way.
+        It's on something when the fingertips stay behind by `touch` mm more than they did just above `near`, and
+        hardly move any more. Returns (the height it was told last, whether it touched)."""
+        sag, d, high_up = self.sag[2], self.driver, self.reach.tip_height
+        ground = self.table(xy) + self.floor + sag
+        path, before, end = deque(), [], {"told": low, "touched": False}
+
+        def watch(q, goal):         # in the driver's thread, 50 times a second: that's why it needn't stop to feel
+            t, now, told = d.past[-1][0], high_up(q) - ground + sag, high_up(goal) - ground
+            pace = min(DROP, np.sqrt(LAND ** 2 + 2 * BRAKE * max(0.0, told - low))) if told > low + 0.5 else 0.0
+            d.speed = min(CRUISE, turn[-len(d.route)] * pace)       # 0: at the bottom, it waits there and still feels
+            if path and told >= path[-1][1] and d.guard and d.guard(q) < CLEAR:
+                return d._back_up()         # shoved down while it waits: the driver itself only looks at this on the way down
+            late = np.median(before) if before else TRAILS
+            should = next((p[1] for p in reversed(path) if p[0] <= t - late), told)     # where it'd be if nothing's in the way
+            path.append((t, told, now, should, goal))
+            if told > near:
+                if told < near + BEFORE:        # how long ago it was told to be where it is now
+                    before.append(t - next((p[0] for p in path if p[1] <= now), t))
+                return None
+            was = next((p[2] for p in reversed(path) if p[3] >= should + FELT), None)
+            if was is not None and now - should > touch and was - now < STUCK:
+                _, told, *_, back = next((p for p in reversed(path) if p[1] >= now), path[0])       # stop pressing
+                end.update(told=told, touched=True)
+                return back
+            if low - GOOD < now < low + 0.5 < told:          # lower than that, something shoves it: then the guard backs it up
+                end["told"] = told
+                return goal
+            if should <= low + 0.5 and next(p[2] for p in reversed(path) if p[0] <= t - NEARLY_FOR) - now < NEARLY:
+                return d.route[-1]
+            return None
+
+        stops = [self._pose(xy, h, opens, jaw) for h in np.append(np.arange(high - STEP, low, -STEP), low)]
+        turn = np.abs(np.diff([d.goal, *stops], axis=0))[:, :JAW].max(axis=1) / STEP      # rad per mm, for each stretch
+        if len(turn) > 2:
+            turn[0], turn[-1] = turn[1], turn[-2]       # not always a whole step
+        yield from self._move(stops, SLOW, watch, stop=False)
+        if end["touched"]:
+            self.log(f"touching something {end['told'] - self._short(xy, end['told'])[2]:.1f} mm up")
+        return end["told"], end["touched"]
+
+    def _caught_up(self):
+        """Wait until the fingertips have followed the last small move, and hardly go up or down any more."""
+        d, high_up = self.driver, self.reach.tip_height
+        while True:
+            with d.lock:
+                past = list(d.past)
+            if len(past) > 3 and past[-1][0] - past[0][0] > FOLLOW:
+                before = next(q for t, q in reversed(past) if t <= past[-1][0] - NEARLY_FOR)
+                if abs(high_up(before) - high_up(past[-1][1])) < NEARLY:
+                    return
+            yield
+
     def _settle_at(self, xy, height, opens, jaw):
-        """Near the table the joints sag and stick differently than up high: put the fingertips right where they belong."""
+        """Near the table the joints sag and stick differently than up high: put the fingertips right where they belong.
+        Returns whether they're on something: then pushing down does nothing."""
+        was, start, pushed = self.sag, self._short(xy, height)[2], 0.0
         for _ in range(3):
             short = self._short(xy, height)
-            if abs(short[2]) < 1.5 or np.abs(self.sag + short).max() > self.sag_most:
+            if abs(short[2]) < GOOD or np.abs(self.sag + short).max() > self.sag_most:
                 break
-            self.sag = self.sag + 0.6 * short       # not all at once: a sticky joint lets go with a jump
-            yield from self._move([self._pose(xy, height, opens, jaw)], SLOW)
+            push = min(0.6, 0.7 * self.touch / abs(short[2])) * short     # not all at once: a sticky joint lets go with a jump,
+            self.sag = self.sag + push                              # and if it's the table, this is what presses on it
+            yield from self._move([self._pose(xy, height, opens, jaw)], SLOW, stop=False)
+            yield from self._caught_up()
+            pushed, went = pushed - push[2], self._short(xy, height)[2] - start
+            if pushed > 1.2 * self.touch and went < STUCK:
+                self.sag = was
+                return True
+        return False
 
     def _up(self, xy, opens, jaw, since, speed=CRUISE / 2):
-        yield from self._move([self._pose(xy, h, opens, jaw) for h in np.arange(since + 5, HOVER, 5.0)] +
-                              [self._pose(xy, HOVER, opens, jaw)], speed)
+        stops = [self._pose(xy, h, opens, jaw) for h in np.arange(since + 5, HOVER, 5.0)] + [self._pose(xy, HOVER, opens, jaw)]
+        yield from self._move(stops, min(speed, RISE * self._per_mm(stops)))
+
+    @staticmethod
+    def _per_mm(stops):
+        """How far the fastest joint goes for each mm up, rad, for stops 5 mm apart."""
+        return np.abs(stops[1] - stops[0])[:JAW].max() / 5 if len(stops) > 2 else np.inf
 
     def _home(self):
         self.doing = "Going back"
         self.reach.place_thing((5000, 5000), 0)
         self.sag = np.zeros(3)
         yield from self._drop_it()
-        yield from self._move(self.reach.route(self.driver.goal, self.home)[1:])
+        yield from self._travel(self.home)
 
     def _drop_it(self):
         """If it's still holding something: open right there, gently, before leaving."""
-        if self.driver.met is not None:
+        if self.driver.met is not None or HELD[0] < self.driver.goal[JAW] < HELD[1]:      # after a stop it only says where the jaw is
             self.driver.grip(None, OPENS)
             q = self.driver.goal.copy()
             q[JAW] = OPEN
@@ -434,19 +556,25 @@ class Pick:
             yield from self._up(xy, opens, OPEN, height)
             raise Trouble(f"A finger touched something {height:.0f} mm up, so it went back up. If that wasn't the cube, "
                           "measure the table again before the next try.")
+        self.hung = xy, self.sag + self._short(xy, height)
         met = yield from self._close(xy, opens, height)
-        while met < EMPTY and again:            # it may have slid over the cube's top: once more, a little lower
+        over = False
+        while again and (met < EMPTY or HELD[0] < met < HELD[1] and not self._holding() or met > ON_TOP and not over):
             again -= 1
-            guard = self.driver.guard
-            if guard and guard(self.driver.angles) < CLEAR + LOW - LOWER:      # no room left to go lower
+            if met > ON_TOP and not over:       # the cube is further over than it thought. Once: if it's no different then, it's a grip
+                over = True
+                self.log("the finger is on top of it, trying again further over")
+                self.driver.grip(None, OPENS)
+                yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING)
+                xy = xy + unit(opens) * OVER
+                yield from self._move([self._pose(xy, height, opens, OPEN)], SLOW)
+                met = yield from self._close(xy, opens, height)
+                continue
+            # It may have slid over the cube's top: once more, a little lower
+            lower = yield from self._lower(xy, opens, height)
+            if lower is None:
                 break
-            self.log("closed on nothing, trying again lower")
-            self.driver.grip(None, OPENS)
-            yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING)
-            height -= LOW - LOWER
-            yield from self._move([self._pose(xy, height, opens, OPEN)], SLOW)
-            yield from self._settle_at(xy, height, opens, OPEN)
-            met = yield from self._close(xy, opens, height)
+            met, height = lower
         if met > EMPTY and not HELD[0] < met < HELD[1]:         # not sure what this is, so don't let go of it
             raise Unsure(met)
         if not self._holding():
@@ -457,14 +585,39 @@ class Pick:
             raise Trouble(f"Missed: the jaw closed to {angle:.0f} deg without the cube. Press B, then try again.")
         return xy, height
 
+    def _lower(self, xy, opens, height):
+        """Open, and close once more a little lower. Returns (the angle the jaw met something at, the height there), or None
+        if it can't go lower: then the jaw is open."""
+        self.log("slid off, trying again lower")
+        self.driver.grip(None, OPENS)
+        yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING)
+        guard = self.driver.guard
+        if guard and guard(self.driver.angles) < CLEAR + LOW - LOWER:       # no room left
+            return None
+        height -= LOW - LOWER
+        yield from self._move([self._pose(xy, height, opens, OPEN)], SLOW)
+        if (yield from self._settle_at(xy, height, opens, OPEN)):
+            return None
+        return (yield from self._close(xy, opens, height)), height
+
     def _close(self, xy, opens, height):
-        """Close slowly until the jaw meets something, then hold on with just enough. Returns the angle it met it at."""
-        d = self.driver
+        """Close until the jaw meets something, slowly where the cube gets squeezed, then hold on with just enough.
+        Returns the angle it met it at."""
+        d, high_up, low = self.driver, self.reach.tip_height, None
         start = d.angles[JAW]
+
+        def watch(q, goal):         # in the driver's thread. By the goal: the jaw trails behind it, and has slowed down by then
+            d.speed = FREELY if goal[JAW] > MEETS else PUSHES if goal[JAW] > SQUEEZES else CLOSING
         d.grip(None, CLOSES)
-        d.go([self._pose(xy, height, opens, 0.0)], CLOSING)
+        yield from self._no_note()
+        d.go([self._pose(xy, height, opens, 0.0)], FREELY, watch)
         while True:
             yield
+            if d.angles[JAW] < FROM:
+                low = high_up(d.angles) if low is None else low
+                if high_up(d.angles) > low + RIDES:         # closing further would squeeze the block away
+                    self.log(f"the jaw is on top of it, at {np.degrees(d.angles[JAW]):.0f} deg")
+                    return 0.0
             with d.lock:
                 past = [(t, q[JAW]) for t, q in d.past]
             if len(past) < 4 or past[-1][0] - past[0][0] < STOPPED_FOR:
@@ -475,10 +628,8 @@ class Pick:
         met = float(d.angles[JAW])
         self.log(f"jaw stopped at {np.degrees(met):.1f} deg, told {np.degrees(d.goal[JAW]):.1f}, load {abs(d.loads[JAW]):.0f} %")
         if HELD[0] < met < HELD[1]:
-            d.grip(met, HOLDING)
+            d.grip(met, HOLDING)        # it's pushing that hard already, so there's nothing to wait for
             yield
-            while not d.settled():
-                yield
             self.log(f"holding at {np.degrees(d.angles[JAW]):.1f} deg with {abs(d.loads[JAW]):.0f} %")
         return met
 
@@ -494,6 +645,8 @@ class Pick:
 
     def _let_go(self, xy, opens, height):
         """Open the jaw, step back from the cube and go up. Returns what _against does, for where it's left."""
+        while not self.driver.settled():
+            yield
         way, held = self._against()
         self.driver.grip(None, OPENS)
         yield from self._move([self._pose(xy, height, opens, OPEN)], OPENING / 2)
@@ -520,7 +673,7 @@ class Pick:
             self.doing = "Carrying it"
             opens = self._ways(spot, np.arctan2(spot[1], spot[0]), 0.0)[0]
             there = self._beside(spot, opens)
-            yield from self._hover(there, opens, self.driver.met, trims=1)      # not long in the air
+            yield from self._hover(there, opens, self.driver.met)
             if not self._holding():
                 raise Trouble("Dropped it on the way. Press B, then try again.")
             self.doing = "Setting it down"
@@ -644,6 +797,8 @@ def main():
     from real_arm import RealArm
 
     class GentleArm(RealArm):
+        speed = FASTEST
+
         def limit_jaw(self, percent):
             self.bus.write2(self.ids[JAW], TORQUE_LIMIT, int(percent * 10))
 

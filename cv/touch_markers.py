@@ -72,7 +72,7 @@ class Fingertip:
         self.d.qpos[:] = 0
         self.d.qpos[self.adr] = angles
         mujoco.mj_kinematics(self.m, self.d)
-        return [float((p @ self.d.geom_xmat[g].reshape(3, 3).T + self.d.geom_xpos[g])[:, 2].min()) * 1000 for g, p in self.parts]
+        return [float((p @ self.d.geom_xmat[g].reshape(3, 3)[2]).min() + self.d.geom_xpos[g][2]) * 1000 for g, p in self.parts]
 
     def hides(self, angles, camera, points):
         """Is the arm between the camera and any of these points? All in mm. Its base doesn't count, nor do its cables."""
@@ -92,16 +92,17 @@ class Fingertip:
         self.d.qpos[:] = 0
         self.d.qpos[self.adr] = angles
         mujoco.mj_kinematics(self.m, self.d)
-        v = np.vstack([p @ self.d.geom_xmat[g].reshape(3, 3).T + self.d.geom_xpos[g] for g, p in self.parts])
-        v = v * 1000
-        low = v[v[:, 2] < v[:, 2].min() + 1.0]
+        shapes = [(p, self.d.geom_xmat[g].reshape(3, 3), self.d.geom_xpos[g]) for g, p in self.parts]
+        up = [p @ R[2] + at[2] for p, R, at in shapes]          # the heights first: only the lowest points matter
+        lowest = min(z.min() for z in up)
+        low = np.vstack([p[z < lowest + 0.001] @ R.T + at for z, (p, R, at) in zip(up, shapes)]) * 1000
         # The middle of the edge, not the mean: the mesh has more points at some places than others
         centre = low[:, :2].mean(axis=0)
         axis = np.linalg.svd(low[:, :2] - centre)[2][0] if len(low) > 1 else np.array([1.0, 0.0])
         along = (low[:, :2] - centre) @ axis
         mid = centre + axis * (along.min() + along.max()) / 2
         down = -self.d.xmat[self.gripper].reshape(3, 3)[2, 0]
-        return np.array([*mid, v[:, 2].min()]), np.degrees(np.arccos(np.clip(down, -1, 1)))
+        return np.array([*mid, lowest * 1000]), np.degrees(np.arccos(np.clip(down, -1, 1)))
 
 
 class Capture:

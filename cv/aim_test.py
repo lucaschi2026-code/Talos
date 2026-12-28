@@ -29,6 +29,7 @@ import sys
 import textwrap
 import threading
 import time
+import traceback
 from collections import deque
 from datetime import datetime
 from pathlib import Path
@@ -54,8 +55,12 @@ from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, w
 OUT = HERE / "aim.json"
 WINDOW = "Talos: aim test"
 SPEED = np.radians(20)          # rad/s for the fastest joint. The drive keys go 45 deg/s
-LAG = np.radians(8)             # a joint this far behind where it should be ...
-LAG_FOR = 0.3                   # s ... for this long means something's in the way
+LAG = np.radians(8)             # from half of this far behind on, everything slows down for the joint, and at this it waits
+STUCK, STANDS = np.radians([7, 6])      # rad, rad/s: a joint this far behind that moves slower than this ...
+LAG_FOR = 0.2                   # s ... for this long means something's in the way
+GIVES_FOR = 0.6                 # s: or that far behind for this long, moving or not: it's pushing something along
+TRAILS = 0.2                    # s: the joints follow about 0.1 s late, so it's where they should have been this lately that counts
+RAMP = np.radians(200)          # rad/s^2: how quickly a move gets up to speed, and slows down at the end
 LOST = 5                        # reads in a row without an answer before the move is dropped
 STILL = np.radians(0.3)         # no joint moving more than this over half a second: it has settled
 HEIGHT = 50                     # mm: fingertips above the table
@@ -84,19 +89,32 @@ class Driver(threading.Thread):
             arm.hold()              # already holding: make sure the goals are where it is
         self.goal = self.angles.copy()
         self.route, self.behind, self.lost, self.speed = [], 0.0, 0, SPEED
+        self.pushing = 0.0          # s: how long a joint has been far behind
+        self.ahead, self.pace = [], 0.0         # rad from each stop to the last one; rad/s right now
+        self.sent = deque()                     # (when, goal), lately
         self.note = ""              # why it stopped by itself, for the screen
         self.past = deque()
         self.met = None             # rad: where the jaw met what it's holding, or None. See grip()
         self.guard = None           # guard(angles): mm between the fingers and what they mustn't get closer to
+        self.watch = None           # watch(angles, goal), at every reading on the way: a pose to stop at, or None. See go()
         self.trail = deque(maxlen=400)          # the goals sent lately, to go back along
         self.running = True
 
     def run(self):
-        last = time.monotonic()
+        last = time.perf_counter()      # monotonic() only counts in steps of 16 ms on Windows: the arm would go in jerks
         while self.running:
-            time.sleep(self.tick)
-            now = time.monotonic()
-            self.step(now, min(now - last, 0.05))
+            time.sleep(max(0.002, self.tick - (time.perf_counter() - last)))       # less the time this step took
+            now = time.perf_counter()
+            try:
+                self.step(now, min(now - last, 0.05))
+            except Exception as e:          # a mistake in here must not leave the arm without its driver
+                traceback.print_exc()
+                with self.lock:
+                    self.watch = None
+                    try:
+                        self._halt(f"Stopped: something went wrong in the program ({type(e).__name__}).")
+                    except BusError:
+                        pass
             last = now
 
     def step(self, now, dt):
@@ -110,27 +128,52 @@ class Driver(threading.Thread):
                 if not self.torque or not self.route:
                     self.behind = 0.0
                     return
-                left = self.route[0] - self.goal
-                if self.met is not None:
-                    left[JAW] = 0.0         # the grip has its own way
-                far = np.abs(left).max()
-                goal = self.goal + left * min(1.0, self.speed * dt / far) if far > 0 else self.goal + left
+                stop = self.watch and self.watch(self.angles, self.goal)
+                if stop is not None and not (self.guard and self.guard(self.angles) < CLEAR):     # then it backs up instead
+                    self.route, self.watch, self.behind, self.goal = [], None, 0.0, stop
+                    self.arm.write(self.goal)
+                    return
+                behind = min((np.abs(g - self.angles)[:JAW] for _, g in self.sent), key=np.max, default=np.zeros(JAW))
+                goal, passed = self._next_goal(dt, np.clip(2 - 2 * behind.max() / LAG, 0, 1))
                 if self.guard and self._too_low(goal):
                     self._back_up()
                     return
                 self.goal = goal
                 self.trail.append(goal)
-                if far <= self.speed * dt:
-                    self.route.pop(0)
+                del self.route[:passed], self.ahead[:passed]
                 self.arm.write(self.goal)
-                late = np.abs(self.goal - self.angles)[:JAW].max() > LAG
+                self.sent.append((now, goal))
+                while self.sent[0][0] < now - TRAILS:
+                    self.sent.popleft()
+                k, (was, at) = behind.argmax(), next(p for p in self.past if p[0] > now - TRAILS / 2)
+                late = behind[k] > STUCK and abs(self.angles[k] - at[k]) < STANDS * (now - was) + 1e-3
+                self.pushing = self.pushing + dt if behind[k] > STUCK else 0.0
                 self.behind = self.behind + dt if late else 0.0
-                if self.behind > LAG_FOR:
+                if self.behind > LAG_FOR or self.pushing > GIVES_FOR:
                     self._halt("Stopped: something is in the arm's way.")
             except BusError:
                 self.lost += 1
                 if self.lost == LOST and self.route:
                     self.route, self.note = [], "The arm stopped answering, so the move was dropped."
+
+    def _next_goal(self, dt, ease):
+        """(where to be `dt` from now, how many stops that passes). It gets up to speed and slows down gently.
+        ease: 0 to 1, how much of its speed it may use, for a joint that can't keep up."""
+        def way(a, b):
+            d = b - a
+            if self.met is not None:
+                d[JAW] = 0.0                # the grip has its own way
+            return d, np.abs(d).max()
+
+        goal, (left, far), passed = self.goal, way(self.goal, self.route[0]), 0
+        self.pace = min(self.speed, self.pace + RAMP * dt, max(RAMP * dt, np.sqrt(2 * RAMP * (far + self.ahead[0]))))
+        room = self.pace * dt * ease
+        while far <= room or far == 0:
+            goal, room, passed = goal + left, room - far, passed + 1
+            if passed == len(self.route):
+                return goal, passed
+            left, far = way(goal, self.route[passed])
+        return goal + left * room / far, passed
 
     def _too_low(self, goal):
         """On the way down, and either already at the limit or being sent through the table."""
@@ -139,11 +182,12 @@ class Driver(threading.Thread):
 
     def _back_up(self):
         """Stop, and go back up a little the way it came. Only holding still would let it sag lower."""
-        low, back = self.guard(self.goal), []
+        low, back, self.watch = self.guard(self.goal), [], None
         while self.trail and (not back or self.guard(back[-1]) < low + BACK_UP):
             back.append(self.trail.pop())
         jaw = self.angles[JAW]
-        self.route, self.behind, self.met = [np.append(q[:JAW], jaw) for q in back], 0.0, None
+        self._set([np.append(q[:JAW], jaw) for q in back])
+        self.behind, self.met, self.speed = 0.0, None, SPEED        # a watch may have slowed it to a standstill
         self.goal = np.append(self.goal[:JAW], jaw)
         self.arm.write(self.goal)
         self.note = TOO_LOW
@@ -154,6 +198,8 @@ class Driver(threading.Thread):
         with self.lock:
             try:
                 self.arm.limit_jaw(strength)
+                if met is None and self.met is not None:        # it opens from where it is, not from where it was pushing to
+                    self.goal = np.append(self.goal[:JAW], self.angles[JAW])
                 self.met = met
                 if met is not None:
                     self.route = []
@@ -177,10 +223,18 @@ class Driver(threading.Thread):
             except BusError:
                 self.note = "STOP didn't get through: pull the 12 V plug if it's still moving."
 
-    def go(self, stops, speed=SPEED):
+    def _set(self, stops):
+        self.route, self.pace, self.pushing = stops, 0.0, 0.0
+        steps = [np.abs(b - a).max() for a, b in zip(stops, stops[1:])]
+        self.ahead = [float(sum(steps[k:])) for k in range(len(stops))]
+
+    def go(self, stops, speed=SPEED, watch=None):
+        """Along these poses. watch: looks at every reading on the way, and can end the move. It runs in this thread."""
         with self.lock:
-            self.speed = speed
-            self.route, self.note = [np.array(s, float) for s in stops], ""
+            self.speed, self.watch = speed, watch
+            self._set([np.array(s, float) for s in stops])
+            self.sent.clear()
+            self.note = ""
             self.past.clear()       # settled() must see it still from here on
 
     def set_torque(self, on):

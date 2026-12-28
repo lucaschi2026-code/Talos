@@ -126,16 +126,24 @@ class MarkerFinder:
         def parts(p):
             return np.append(p[:8], 1).reshape(3, 3), p[8:8 + 2 * len(ids)].reshape(-1, 2) * 100, p[-len(ids):]
 
+        def misfits(p):
+            """For every row of p at once."""
+            n, (x, y) = len(p), self.size * SQUARE.T
+            h = np.column_stack([p[:, :8], np.ones(n)]).reshape(n, 3, 3)
+            centres, angles = p[:, 8:8 + 2 * len(ids)].reshape(n, -1, 2) * 100, p[:, -len(ids):, None]
+            c, s = np.cos(angles), np.sin(angles)
+            flat = [(centres[:, :, :1] + x * c - y * s) / 100, (centres[:, :, 1:] + x * s + y * c) / 100]
+            pts = np.stack([v.reshape(n, -1) for v in flat] + [np.ones((n, 4 * len(ids)))], axis=2)
+            q = pts @ h.transpose(0, 2, 1)
+            pixels = 1000 * q[:, :, :2] / q[:, :, 2:]
+            return np.hstack([((pixels - seen) / PIXEL_SD).reshape(n, -1), ((centres - touched) * weight).reshape(n, -1)])
+
         def misfit(p):
-            h, centres, angles = parts(p)
-            pts = np.vstack([self.corners_mm(c, a) for c, a in zip(centres, angles)]) / 100
-            q = np.column_stack([pts, np.ones(len(pts))]) @ h.T
-            pixels = 1000 * q[:, :2] / q[:, 2:]
-            return np.concatenate([((pixels - seen) / PIXEL_SD).ravel(), ((centres - touched) * weight).ravel()])
+            return misfits(p[None])[0]
 
         r, damp = misfit(p), 1e-3       # Levenberg-Marquardt
         for _ in range(60):
-            J = np.column_stack([(misfit(p + step) - r) / 1e-6 for step in np.eye(len(p)) * 1e-6])
+            J = ((misfits(p + np.eye(len(p)) * 1e-6) - r) / 1e-6).T
             A = J.T @ J
             new = p - np.linalg.solve(A + damp * np.diag(np.diag(A)), J.T @ r)
             r_new = misfit(new)

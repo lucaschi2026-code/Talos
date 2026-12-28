@@ -75,7 +75,19 @@ To do, in this order (2026-12-24):
 - [x] Telling objects and colours apart, and into a box (`sort_blocks.py`). On the real arm (2026-12-26): all 6 blocks told
       apart, also a lying cylinder and a standing bar, and 6 of 6 in the box in one go, 16 to 29 cm out. The run before
       that got 5 of 6. Not tried yet: further out than 30 cm (in simulation most work, but bars and lying cylinders may have
-      to be turned), and moving aside to look after a miss
+      to be turned), and moving aside to look after a miss. Since the evening
+      it comes down on a block in one move, feeling 50 times a second for anything in the way: again 6 of 6, 23 to 30 cm
+      out, and coming down takes 4 s instead of 8.5. Beyond 28 cm the joints hang 4 or 10 mm low and jump between the two
+      while it corrects at the bottom: the lowest finger got to 4 mm above the table there once
+- [x] The faster `sort_blocks.py` (2026-12-27): it lifts, turns and goes to the box in one flowing move, opens the jaw as it
+      gets there, knows the sag from the last block, and takes a block again when it slides out. No joint goes faster than
+      45 deg/s and it squeezes no harder. On the real arm: 6 of 6 in one go in 67 s, looking and going back included (185 s
+      before), fingers never under 9 mm by the joints. In simulation, 48 random tables of 6: 10.5 s a block instead of 18.5,
+      285 of 288 in the box instead of 281. On a floppy arm with a table 5 mm higher than measured the fingers brush it there,
+      2.7 N at most, more often than before: measure the table again if it does
+- [ ] The box's open lid: the program doesn't know it's there. In the run before that one the lid stood up behind the box, the
+      arm swung in past its edge, a cylinder popped out of the jaw next to the box, and the box got shifted about 5 mm.
+      With the box turned so the lid is away from the arm it went well. Until then, keep it that way
 - [ ] The creeper. Then reinforcement learning
 
 `drive_real.py` keeps the whole arm off the table, not just the fingers. Until the table is measured that's 21 mm up

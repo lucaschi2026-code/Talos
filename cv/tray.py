@@ -19,7 +19,9 @@ SQUARE = 12.0               # deg: how far off a right angle a corner may look
 SAME = 0.2                  # opposite sides may differ by this much
 WALL = 6.0                  # mm round the opening: the walls, and the clicks being a little off
 SPARE = 6.0                 # mm above the rim that the arm and what it carries stay
-SPREAD = 18.0               # mm: blocks go in the middle, and this far to either side of it along the box, so they don't pile up
+SPREAD = 0.24, 0.2          # of its length and width: blocks go this far from the middle, towards each corner. A block that falls
+                            # on another one bounces off at 0.3 m/s or more, sometimes out of the box (2026-12-26, in simulation)
+BARS = 0.5                  # bars go only this much of that way, or their ends land on the rim
 
 
 class NotABox(Exception):
@@ -84,7 +86,9 @@ class Tray:
         off = lower(np.asarray(seen, float), self.height, camera) - self.centre
         return abs(off @ way) < self.size[0] / 2 + WALL and abs(off @ (-way[1], way[0])) < self.size[1] / 2 + WALL
 
-    def drops(self):
-        """Where in it blocks go, one after the other."""
+    def drops(self, kind):
+        """Where in it blocks of this kind go, one after the other: towards the 4 corners, then the middle."""
         way = np.array([np.cos(self.along), np.sin(self.along)])
-        return [self.centre + way * s for s in (0.0, SPREAD, -SPREAD)]
+        out = self.size * SPREAD * (BARS if "bar" in kind else 1.0)
+        a, b = way * out[0], np.array([-way[1], way[0]]) * out[1]
+        return [self.centre + at for at in (a + b, -a - b, a - b, b - a, 0 * a)]

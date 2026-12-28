@@ -237,7 +237,7 @@ def seen_far(xy):
     return np.asarray(xy, float) + wrong(known) - known
 
 
-AS_REAL = dict(soft=60.0, sticky=0.35, sees=seen_far)
+AS_REAL = dict(soft=60.0, sticky=0.35, sees=seen_far, late=0.08)
 FAR = (("cube", (300, 0), 0.0), ("cylinder", (290, -190), 0.0), ("bar", (290, 100), 0.4), ("cube", (295, 195), 0.9),
        ("cube", (270, 60), 0.1), ("cylinder", (300, 60), 0.0), ("lying cylinder", (300, -100), 1.3), ("bar", (290, -150), -0.6),
        ("standing bar", (300, 60), 0.3), ("lying cylinder", (280, 150), 0.5), ("cube", (130, 5), 0.2), ("cube", (240, -120), 0.7),
@@ -365,6 +365,7 @@ def stops():
     check(b.pick.state == "stopped", "and it stays stopped")
     b.pick.go_back()
     b.done()
+    check(np.hypot(*b.where(1)[0][:2]) > 100 and b.where(1)[0][2] < 60 and b.driver.angles[JAW] < np.radians(14), "B lets go of the block first")
     check(b.pick.state == "ready" and np.abs(b.driver.angles - HOME)[:5].max() < 0.05, "B takes it back")
 
 
@@ -403,6 +404,33 @@ def box():
         again = Tray.load(f)
         check(np.allclose(again.corners, t.corners, atol=0.06) and again.height == 48 and Tray.load(Path(tmp) / "no") is None,
               "it's remembered for next time")
+    b = Bench(SIX[:2])
+    b.ready()
+    b.pick.go()
+    b.run(60, lambda p: p.doing.startswith("Carrying"))
+    old = b.pick.tray
+    b.pick.new_box()
+    b.run(1)
+    check(b.pick.state == "stopped" and b.pick.tray is None and "0 of 4" in b.pick.headline()[0], f'X while it works stops it: "{b.pick.note}"')
+    b.pick.go_back()
+    b.run(60, lambda p: p.state != "working")
+    seen = [lifted(c, 48, CAMERA) for c in true]
+    b.pick.click(seen[0])
+    b.pick.click(seen[1] + 90)
+    b.pick.undo()
+    check(b.pick.state == "ready" and "1 of 4" in b.pick.headline()[0], "Backspace takes back one corner")
+    b.pick.undo()
+    check(b.pick.tray is None and "0 of 4" in b.pick.headline()[0], "and again the other")
+    b.pick.undo()
+    check(b.pick.tray is old, f'with none left it keeps the old box: "{b.pick.note}"')
+    b.pick.new_box()
+    for s in seen:
+        b.pick.click(s)
+    check(b.pick.tray not in (None, old), "and it can be chosen again after that")
+    b.run(5, lambda p: p.blocks is not None and b.driver.settled())
+    b.pick.go()
+    b.done(150)
+    check(b.boxed(0) and b.boxed(1) and b.touched_box == 0, f'then it carries on with the new one: "{b.pick.note}"')
     try:
         Tray.clicked(lifted(true, 48, CAMERA), CAMERA)
     except NotABox:

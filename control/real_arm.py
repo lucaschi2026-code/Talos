@@ -25,6 +25,8 @@ EASE_FOR = 4.0 # s: the longest to wait for that
 
 
 class RealArm:
+    speed = SPEED       # counts/s: the fastest any joint may go
+
     def __init__(self, port=None, cal=None):
         self.cal = cal or load_calibration()
         self.j = [self.cal["joints"][n] for n in NAMES]
@@ -47,7 +49,7 @@ class RealArm:
         for n, sid in zip(NAMES, self.ids):
             self.bus.write2(sid, TORQUE_LIMIT, int(TORQUE_PCT[n] * 10))
             self.bus.write1(sid, ACCELERATION, ACCEL)
-            self.bus.write2(sid, GOAL_SPEED, SPEED)
+            self.bus.write2(sid, GOAL_SPEED, self.speed)
 
     def read(self):
         """(angles in rad, loads in % of max, signed). A pulled USB cable comes out as a BusError."""
@@ -106,7 +108,7 @@ class RealArm:
                 time.sleep(0.02)
         finally:
             for sid in ease:
-                self.bus.write2(sid, GOAL_SPEED, SPEED)
+                self.bus.write2(sid, GOAL_SPEED, self.speed)
 
     def release(self):
         for sid in self.ids:
