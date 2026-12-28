@@ -23,7 +23,7 @@ from find_blocks import Block  # noqa: E402
 from joints import NAMES, SIM_MODEL, load_calibration, to_rad  # noqa: E402
 import pick  # noqa: E402
 import table as tables  # noqa: E402
-from pick import CLOSES, HERE as CV, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick  # noqa: E402
+from pick import CLOSES, HERE as CV, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick, unit  # noqa: E402
 from reach import CUBE_BOX, ELBOW, JAW, PAN, Reach  # noqa: E402
 
 fails = []
@@ -195,10 +195,10 @@ def over():
     b.pick.log = heard.append
     b.ready()
     b.pick.start()
-    b.run(60, lambda p: p.state != "working" or p.doing.startswith("Carrying"))
+    b.run(60, lambda p: p.state != "working" or p.doing.startswith("Setting"))
     pick.LOW = was
     check(any("trying again" in h for h in heard), "too high, it slides over the cube and notices")
-    check(b.pick.doing.startswith("Carrying") and b.arm.cube[1] > 40, "and gets it a little lower")
+    check(b.pick.doing.startswith("Setting") and b.arm.cube[1] > 28, "and gets it a little lower")
 
 
 def table():
@@ -478,6 +478,71 @@ def plain():
     check(b.pick.note == "2 placed.", f'and again: "{b.pick.note}"')
 
 
+def flows():
+    """With G it goes up, over and down again in one go, and leaves the same way."""
+    b = Bench()
+    b.ready()
+    b.pick.put_at((160, 100))
+    b.pick.start(measure=False)
+    b.run(60, lambda p: p.doing.startswith("Carrying"))
+    still, waits, speed = 0.0, {}, 0.0
+
+    def note(p):
+        nonlocal still, speed
+        q = np.array([a for _, a in b.driver.past])
+        speed = max(speed, b.driver.pace)
+        still = still + DT if len(q) > 5 and np.ptp(q[-5:], axis=0).max() < np.radians(0.15) else 0.0
+        waits[p.doing] = max(waits.get(p.doing, 0.0), still)
+        return p.state != "working" or p.doing.startswith("Looking")
+    b.run(60, note)
+    check(b.pick.doing.startswith("Looking") and waits["Carrying it"] < 0.4 and waits["Going back"] < 0.4,
+          f"never still for more than {max(waits['Carrying it'], waits['Going back']):.1f} s on the way there and back")
+    check(b.driver.route and speed <= pick.CRUISE + 1e-6, f"it looks while it's still going back, at {np.degrees(speed):.0f} deg/s at most")
+    b.run(60, lambda p: p.state != "working")
+    check(b.pick.state == "ready" and b.arm.hit == 0 and b.arm.cube[1] < 14, f'"{b.pick.note}"')
+
+
+def aims():
+    """learn_aim.py's curve goes into the aim, and misses from before it don't count any more."""
+    with tempfile.TemporaryDirectory() as tmp:
+        curve, tries = Path(tmp) / "short.json", Path(tmp) / "placed.json"
+        curve.write_text(json.dumps(dict(time="2026-12-27T21:00:00", seen_mm=[180, 220, 260], short_mm=[14, 6, 4])))
+        tries.write_text(json.dumps(dict(tries=[dict(time="2026-12-25T21:00:00", camera_mm=[180, 0], arm_mm=[186, 9])])))
+        aim = Aim(tries, short=curve)
+        near, middle, far = (np.hypot(*(aim.miss(r * unit(0.5)))) for r in (150, 200, 300))
+        check(abs(near - 14) < 0.1 and abs(middle - 10) < 0.1 and abs(far - 4) < 0.1, f"{near:.0f} mm further out up close, {middle:.0f}, and {far:.0f} far out")
+        curve.write_text(json.dumps(dict(time="2026-12-27T21:00:00", seen_mm=[180, 220], short_mm=[10, 10], aside=[[-40, 20], [-4, 2]])))
+        left = [aim_there.miss(200 * unit(np.radians(a))) @ unit(np.radians(a + 90)) for aim_there in [Aim(None, short=curve)] for a in (-60, -10, 40)]
+        check(np.allclose(left, [-4, -1, 2], atol=0.01), f"and to the side by which way it is: {np.round(left, 1).tolist()} mm")
+        aim.add(np.array([200.0, 0]), np.array([213.0, 0]))
+        check(12 < aim.miss((200, 0))[0] < 13.1 and aim.miss((180, 0))[0] > 15, f"measured 3 mm more there: now {aim.miss((200, 0))[0]:.0f}")
+
+
+def lets_go():
+    """Letting go, it mustn't squeeze harder first, not even for a moment. And it doesn't creep if the jaw moved on meanwhile."""
+    b = Bench()
+    b.ready()
+    b.pick.start(measure=False)
+    b.run(60, lambda p: p.doing.startswith("Setting"))
+    b.arm.squeezed = 0.0
+    b.run(60, lambda p: b.driver.met is not None and p._calm(3))
+    b.driver.grip(b.driver.met, HOLDING)
+    held, capped, raised = b.driver.angles[JAW], b.arm.limit_jaw, []
+    b.arm.limit_jaw = lambda percent: (raised.append((percent, np.degrees(b.driver.angles[JAW] - held))), capped(percent))
+    b.run(60, lambda p: p.state != "working")
+    check(raised and raised[0][0] == OPENS and raised[0][1] > 0.9, f"the jaw only gets more strength once it's opening: {raised[0][1]:.1f} deg")
+    b.driver.grip(None, CLOSES)
+    check(raised[-1][0] == CLOSES, "it gets less strength at once, before it closes")
+    b = Bench()
+    b.ready()
+    start = b.driver.goal.copy()
+    b.driver.goal = b.driver.goal + np.eye(6)[JAW] * np.radians(3)         # it opened 3 deg more while the move was worked out
+    stops, was = start + np.outer(np.linspace(0, 1, 40)[1:], np.radians([20, 0, 0, 0, 0, 0])), b.t
+    b.pick.state, b.pick.job = "working", b.pick._along([start + 1e-4, *stops], np.append(0.003, np.full(39, 0.5)))
+    b.run(60, lambda p: p.state != "working")
+    check(b.t - was < 2, f"a move that starts 3 deg from where the jaw is takes {b.t - was:.1f} s")
+
+
 def clicks():
     """Click where it goes, then G."""
     b = Bench()
@@ -556,7 +621,7 @@ def misses():
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, smooth, pushed, gentle, grabs, records, stops, plain, clicks, resting, misses)}
+    parts = {f.__name__: f for f in (spots, low, high, near, over, table, sticky, smooth, pushed, gentle, grabs, records, stops, plain, flows, aims, lets_go, clicks, resting, misses)}
     for name in sys.argv[1:] or parts:
         print(name)
         parts[name]()

@@ -73,6 +73,8 @@ BACK_UP = 16.0                  # mm: if it does get that low, it goes this much
 TOO_LOW = "Stopped: the fingers were getting too close to the table, so it went back up a little."
 TOLD_LEAST = 0.0                # mm: nor is it ever told to go lower than this, sag and all
 SPOTS = 6                       # tries to do, in different places
+OPENING_BY, TOLD_OPEN = np.radians([1, 15])     # rad: the jaw is opening once it moved this far; and it gets its strength anyway
+                                # once it was told to be this much further open, in case something holds it
 GRIP_REACH = np.radians(8)      # how far past where it met something the jaw is told to go, to keep pushing
 
 
@@ -95,6 +97,8 @@ class Driver(threading.Thread):
         self.note = ""              # why it stopped by itself, for the screen
         self.past = deque()
         self.met = None             # rad: where the jaw met what it's holding, or None. See grip()
+        self.strength = 0           # %: what the jaw may use now. 0: not known yet
+        self.stronger = None        # (rad, %): once the jaw is open further than that, it may use this much strength
         self.guard = None           # guard(angles): mm between the fingers and what they mustn't get closer to
         self.watch = None           # watch(angles, goal), at every reading on the way: a pose to stop at, or None. See go()
         self.trail = deque(maxlen=400)          # the goals sent lately, to go back along
@@ -125,6 +129,9 @@ class Driver(threading.Thread):
                 self.past.append((now, self.angles))
                 while self.past[0][0] < now - 0.5:
                     self.past.popleft()
+                if self.stronger and (self.angles[JAW] > self.stronger[0] or self.goal[JAW] > self.stronger[0] + TOLD_OPEN):
+                    self.arm.limit_jaw(self.stronger[1])
+                    self.strength, self.stronger = self.stronger[1], None
                 if not self.torque or not self.route:
                     self.behind = 0.0
                     return
@@ -194,12 +201,21 @@ class Driver(threading.Thread):
 
     def grip(self, met, strength):
         """Hold what the jaw met at this angle: keep pushing past it, with the motor capped at `strength` %, so it
-        follows if the thing settles. What go() says about the jaw is ignored meanwhile. met=None: let go."""
+        follows if the thing settles. What go() says about the jaw is ignored meanwhile. met=None: let go. The jaw's motor
+        pushes on for 0.1 to 0.2 s after it's told to open, so it only gets more strength once it's opening: it would squeeze
+        harder first, and a block that's held by its edge shoots out (2026-12-27)."""
         with self.lock:
             try:
-                self.arm.limit_jaw(strength)
-                if met is None and self.met is not None:        # it opens from where it is, not from where it was pushing to
-                    self.goal = np.append(self.goal[:JAW], self.angles[JAW])
+                if met is None:
+                    if self.met is not None:        # it opens from where it is, not from where it was pushing to
+                        self.goal = np.append(self.goal[:JAW], self.angles[JAW])
+                        self.arm.write(self.goal)
+                self.stronger = None
+                if met is None and 0 < self.strength < strength:
+                    self.stronger = self.angles[JAW] + OPENING_BY, strength
+                else:                       # less strength counts at once: it's about to close
+                    self.arm.limit_jaw(strength)
+                    self.strength = strength
                 self.met = met
                 if met is not None:
                     self.route = []

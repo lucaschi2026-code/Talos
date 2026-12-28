@@ -15,6 +15,8 @@ x forward, y to the arm's left, from the pan axis.
 
 `blocks/` has the printed cube, bar and cylinder, 25 mm wide and tall. `find_blocks.py` finds them.
 `placed.json` holds the misses `pick.py` measured, and it uses them for the next grabs.
+`short.json` holds how far short the arm lands at each reach: 17 mm at 16 cm, 2 mm at 30 cm. And how far off to the
+side, up to 4 mm, by which way it points. `learn_aim.py` works both out from the pictures of the last 30 grabs, in a few seconds and without the arm. Run it again when something on the arm has changed.
 
 `markers.json` holds the touches and the tape-measured distances (`ruler_mm`). `aim.json` holds the
 aim test's results; `aim_2026-12-24.json` has the ones from before the new gripper and the ring. `pictures/` and `.phone_cert/` stay on this laptop and aren't in git.
@@ -85,9 +87,30 @@ To do, in this order (2026-12-24):
       before), fingers never under 9 mm by the joints. In simulation, 48 random tables of 6: 10.5 s a block instead of 18.5,
       285 of 288 in the box instead of 281. On a floppy arm with a table 5 mm higher than measured the fingers brush it there,
       2.7 N at most, more often than before: measure the table again if it does
-- [ ] The box's open lid: the program doesn't know it's there. In the run before that one the lid stood up behind the box, the
-      arm swung in past its edge, a cylinder popped out of the jaw next to the box, and the box got shifted about 5 mm.
-      With the box turned so the lid is away from the arm it went well. Until then, keep it that way
+- [x] The faster `pick.py` (2026-12-27): it lifts, goes over and comes down in one flowing move, like `sort_blocks.py`, opens the
+      jaw only as far as it needs to leave, and looks where the cube ended up while it's still going back. In simulation, 36 random
+      spots: 15 s a cube instead of 45 before the speed work, all 36 placed, 3 mm off on average. On the real arm, one
+      run so far: 14 s, 2 mm from the click, fingers never under 9 mm by the joints
+- [ ] Blocks held by their edge (2026-12-27): up close the arm landed about 10 mm shorter than it allowed for. With the wrist turned
+      that's sideways, so it held lying cylinders by their edge, and 2 of them popped out next to the box, 1 of 21 that evening.
+      Letting go also squeezed harder for a moment first. And once it stood still over the box for 5 s. The aim and the pause are fixed. In simulation,
+      with the arm's real error: 144 of 144 in the box instead of 133, and `pick.py` puts the cube 1 mm from the click instead
+      of 7. First real run (3 grabs, all in the box): 17 mm further out was right to about 3 mm up close. But the one lying cylinder was still
+      held 6 mm off its middle, because the gripper stood 8 to 12 mm off to the side there, which no other grab showed. More runs with
+      lying cylinders up close needed. Letting go still squeezed for 0.1 s, because the jaw's motor pushes on after it's told to
+      open: now it only gets more strength once it's opening. That's only tested in simulation
+- [ ] Off to the side (2026-12-27): 60 grabs over 3 evenings show the gripper up to 4 mm to its left when it points right, and the
+      other way round. `learn_aim.py` learns that too now. In simulation, with that error and as much scatter as the real arm has: no
+      block held more than 6 mm off its middle, 5 of 144 before, and `pick.py` 2.9 mm off instead of 3.9. It doesn't explain
+      the 8 to 12 mm at that one lying cylinder. Not tried on the real arm
+- [ ] The box's open lid (2026-12-27): in `sort_blocks.py`, press L and click the middle of the lid's far edge, and the arm stays
+      off it. L twice: there's no lid. In simulation it touches a lid that stands up on its side of the box without this, and
+      never with it. On 5 real pictures the lid it works out is where the lid is. Not tried on the real arm. A lid that
+      lies flat towards the blocks makes the ones next to it unreachable: turn that away
+- [x] Cube or lying cylinder (2026-12-27): from some sides they look the same. When it's that close it's now called a lying
+      cylinder, because that's a safe way to grab either. A cube right below the camera may be called that on the screen
+- [ ] Why does the arm land shorter up close, and 4 mm more so than on 2026-12-25? Check the 4 turntable screws, the 4 base screws and
+      the clamp, then do a few grabs and run `learn_aim.py`
 - [ ] The creeper. Then reinforcement learning
 
 `drive_real.py` keeps the whole arm off the table, not just the fingers. Until the table is measured that's 21 mm up

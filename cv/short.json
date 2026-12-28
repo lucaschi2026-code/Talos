@@ -1,0 +1,35 @@
+{
+  "about": "learn_aim.py: how far short the arm lands where the camera sees a block seen_mm out, and how much further to its left it has to go by which way that is (deg, mm), from the pictures of its grabs",
+  "time": "2026-12-27T22:27:32",
+  "grabs": 30,
+  "seen_mm": [
+    160,
+    180,
+    200,
+    220,
+    240,
+    260,
+    280,
+    300
+  ],
+  "short_mm": [
+    16.5,
+    13.2,
+    9.8,
+    6.5,
+    4.4,
+    3.8,
+    2.7,
+    2.1
+  ],
+  "aside": [
+    [
+      -44.5,
+      23.5
+    ],
+    [
+      -3.9,
+      3.1
+    ]
+  ]
+}
