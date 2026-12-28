@@ -41,6 +41,9 @@ def solid(kind):
 
 SOLIDS = {kind: solid(kind) for kind in SHAPES}
 PATCH = (400, 3000)             # mm2: anything smaller or bigger isn't one block
+TIE = 0.026                     # a cube has to fit this much better than a lying cylinder. Seen from some sides they look the same. A cube
+                                # taken for a lying cylinder is grabbed just as well, but the other way round the jaw may close on
+                                # its round side. In made-up pictures a cylinder won by up to 0.017 as a cube, and cubes win by 0.036
 ALIKE = 0.85                    # overlap over total area. Less than this and it isn't a block
 
 
@@ -138,8 +141,11 @@ def _of_one_colour(hsv, M, camera, colour, unclear):
         patch = cv2.convexHull(seen.astype(np.float32))
         m = cv2.moments(patch)
         start = lower(np.array([m["m10"], m["m01"]]) / m["m00"], HEIGHT / 2, camera)
-        kind, (fit, centre, along) = max(((k, match(patch, cv2.contourArea(patch), k, start, camera)) for k in SHAPES),
-                                         key=lambda found: found[1][0])
+        fits = {k: match(patch, cv2.contourArea(patch), k, start, camera) for k in SHAPES}
+        kind = max(fits, key=lambda k: fits[k][0])
+        if kind == "cube" and fits["lying cylinder"][0] > fits[kind][0] - TIE:
+            kind = "lying cylinder"
+        fit, centre, along = fits[kind]
         if fit >= ALIKE:
             blocks.append(Block(kind, centre, along, fit, seen, colour))
         else:

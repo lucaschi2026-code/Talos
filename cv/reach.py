@@ -56,9 +56,11 @@ class CantReach(Exception):
 
 
 class Reach:
-    def __init__(self, low=None, high=None, path=SIM_MODEL, thing="creeper", box=CREEPER_BOX, tray=None, lean=MAX_LEAN):
+    def __init__(self, low=None, high=None, path=SIM_MODEL, thing="creeper", box=CREEPER_BOX, tray=None, lean=MAX_LEAN,
+                 lid=None):
         """low, high: the real servos' limits in rad, if they're tighter than the sim's. thing: what's on the table.
-        tray: (half length, half width, height) of the box to drop things in, mm, if there is one.
+        tray: (half length, half width, height) of the box to drop things in, mm, if there is one. lid: its open lid, as in
+        Tray.slab.
         lean: how far the gripper may lean outwards, deg."""
         self.thing, self.lean, self.least = thing, lean, 0      # least: deg it leans at least, for a better grip
         spec = mujoco.MjSpec.from_file(str(path))
@@ -73,6 +75,11 @@ class Reach:
         for name, (a, b, h) in around + ([("box", tray)] if tray else []):
             body = spec.worldbody.add_body(name=name, mocap=True, pos=[5, 5, h / 2000])
             body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[a / 1000, b / 1000, h / 2000], contype=0, conaffinity=25)
+            if name == "box" and lid:
+                at, half, (out, steep) = lid
+                (co, so), (cs, ss) = ((np.cos(v / 2), np.sin(v / 2)) for v in (out, -steep))       # up from level, then round
+                body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[v / 1000 for v in half], contype=0, conaffinity=25,
+                              pos=[at[0] / 1000, at[1] / 1000, (at[2] - h / 2) / 1000], quat=[co * cs, -so * ss, co * ss, so * cs])
         gripper = spec.body("gripper_link")
         tip = spec.site("tip").pos
         for kind, half in HELD.items():

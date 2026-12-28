@@ -1,8 +1,9 @@
 """Run sort_blocks.py on the simulated arm, with blocks and a box on the table. No phone, arm or window.
 
-    control\\run.bat ..\\cv\\test_sort_blocks.py            # or only some: all colours real bar cylinder cubes lying standing far far2 far3 far4 far5 guessed touching misses stops box screen
+    control\\run.bat ..\\cv\\test_sort_blocks.py            # or only some: all colours real bar cylinder cubes lying standing far far2 far3 far4 far5 guessed touching misses stops box lid lid2 screen
 """
 
+import json
 import sys
 import tempfile
 from pathlib import Path
@@ -38,7 +39,8 @@ def turned(points, turn, at):
 class Bench:
     """The simulated arm with these blocks. The first one is test_pick's own cube, moved out of the way."""
 
-    def __init__(self, blocks, box=BOX_AT, turn=BOX_TURN, know=True, sees=wrong, table=lambda xy: 0.0, grip=None, **arm):
+    def __init__(self, blocks, box=BOX_AT, turn=BOX_TURN, know=True, sees=wrong, table=lambda xy: 0.0, grip=None, lid=None,
+                 knows_lid=True, **arm):
         self.names, self.sees, self.box = [(c, k) for c, k, *_ in blocks], sees, (box, turn)
 
         def more(spec):
@@ -61,15 +63,25 @@ class Bench:
                                (0, b + .0015, a, .0015), (0, -b - .0015, a, .0015)):
                 tray.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, pos=[x, y, 0.024], size=[u, v, 0.024], contype=34, conaffinity=47)
 
+            if lid:
+                real = Tray(turned(INSIDE_BOX * np.array([(1, 1), (-1, 1), (-1, -1), (1, -1)]), turn, box))
+                real.lid = lid
+                (x, y, z), (long, wide, _), (out, steep) = real.slab
+                at, out = turned((x, y), real.along - turn, 0)[0], out + real.along - turn
+                (co, so), (cs, ss) = ((np.cos(v / 2), np.sin(v / 2)) for v in (out, -steep))
+                tray.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, pos=[*at / 1000, z / 1000], size=[long / 1000 - .01, wide / 1000 - .035, .0015],
+                              quat=[co * cs, -so * ss, co * ss, so * cs], contype=34, conaffinity=47)
+
         self.arm, self.t, self.said = SimArm((500, 500), more=more, **arm), 0.0, []
         self.driver = Driver(self.arm)
         corners = turned(INSIDE_BOX * np.array([(1, 1), (-1, 1), (-1, -1), (1, -1)]), turn, box)
         self.tray = Tray([sees(c) for c in corners])
+        self.tray.lid = lid if knows_lid else None
         with tempfile.TemporaryDirectory() as tmp:
             f = Path(tmp) / "box.json"
             self.tray.save(f)
             self.pick = Sort(self.driver, lambda tray: Reach(self.arm.low, self.arm.high, thing="cube", box=CUBE_BOX,
-                                                             tray=tray and tray.solid, lean=LEAN), Aim(None), box=f,
+                                                             tray=tray and tray.solid, lean=LEAN, lid=tray and tray.slab), Aim(None), box=f,
                              table=table)
         self.pick.box = None
         if know:            # what the aim test and the 8 spots taught it
@@ -437,6 +449,59 @@ def box():
         check(False, "the right clicks make a box")
 
 
+def lid():
+    """Clicking the box's open lid."""
+    b = Bench(SIX[:1])
+    b.ready()
+    t = b.pick.tray
+    for k, far, high in ((0, 13, 162), (1, -11, 178), (2, 144, 34), (3, 60, 150)):
+        middle, out, _ = t._side(k)
+        b.pick.lid()
+        check("lid" in b.pick.headline()[0], b.pick.headline()[0]) if k == 0 else None
+        b.pick.click(lifted(middle + out * far, high, CAMERA) + (2, -2))
+        got = b.pick.tray.lid
+        check(got is not None and got[0] == k and abs(got[1] - far) < 12 and abs(got[2] - high) < 12 or "lid" in b.pick.note,
+              f'side {k}, {far} mm out and {high} up: {got and [round(v) for v in got]}, "{b.pick.note}"')
+        b.pick.tray.lid = None
+    b.pick.lid()
+    b.pick.click(lifted(t.centre, 48, CAMERA))
+    check(t.lid is None and "doesn't look like" in b.pick.note, f'a click in the box: "{b.pick.note}"')
+    middle, out, _ = t._side(0)
+    t.click_lid(lifted(middle + out * 13, 162, CAMERA), CAMERA)
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "box.json"
+        t.save(f)
+        check(np.allclose(Tray.load(f).lid, t.lid, atol=0.06), "it's remembered with the box")
+        kept = json.loads(f.read_text())
+        del kept["lid"]
+        f.write_text(json.dumps(kept))
+        check(Tray.load(f).lid is None, "a box.json from before still works")
+    b.pick.lid()
+    b.pick.lid()
+    check(t.lid is None and b.pick.reach.m.body("box").geomnum[0] == 1, f'L twice: "{b.pick.note}"')
+    b.pick.lid()
+    b.pick.undo()
+    check(not b.pick.lid_next and b.pick.tray is t, "Backspace: it doesn't want the lid after all")
+
+
+def _with_lid(k):
+    """A lid that stands up on the arm's side of the box: over it, or round it."""
+    for know in (True, False):
+        b = Bench(SIX[:2], box=np.array([174.0, 216.0]), turn=np.radians(-12), lid=(k, 13.0, 162.0), knows_lid=know)
+        b.ready()
+        b.pick.go()
+        b.run(150, lambda p: p.state != "working")
+        if know:
+            check(b.boxed(0) and b.boxed(1) and b.touched_box == 0, f'lid on side {k}: both in, and it never touched it: "{b.pick.note}"')
+        else:
+            check(b.touched_box > 0, "without knowing about it, it does")
+
+
+def lid2():
+    """Working next to the lid."""
+    _with_lid(2)
+
+
 def screen():
     """What it looks like, from made-up pictures through the real finder. Saves a picture if given a folder."""
     import cv2
@@ -464,7 +529,7 @@ def screen():
 
 
 if __name__ == "__main__":
-    parts = {f.__name__: f for f in (all, colours, real, bar, cylinder, cubes, lying, standing, far, far2, far3, far4, far5, guessed, touching, misses, stops, box, screen)}
+    parts = {f.__name__: f for f in (all, colours, real, bar, cylinder, cubes, lying, standing, far, far2, far3, far4, far5, guessed, touching, misses, stops, box, lid, lid2, screen)}
     for name in [a for a in sys.argv[1:] if a in parts] or parts:
         print(name)
         parts[name]()

@@ -12,6 +12,7 @@ you press a key:
     A        all of them, one after the other
     1, 2     only the green ones, only the orange ones
     X        choose the box again, at any time: click its 4 corners
+    L        the box has an open lid that stands up: click the middle of its far edge. L twice: it has none
     Backspace  take back the last corner, or with none left keep the old box
     Space    STOP: hold exactly where it is. The gripper stops squeezing too
     B        after a stop: go back to where it rests. It lets go of what it's holding first
@@ -28,7 +29,6 @@ works as in pick.py. The block is let go just above the box, so the arm never go
 
 import argparse
 import sys
-import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -47,44 +47,30 @@ from find_markers import MarkerFinder  # noqa: E402
 from find_object import AREA, camera_position, lifted  # noqa: E402
 from joints import TORQUE_LIMIT  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
-from pick import (CRUISE, EMPTY, FASTEST, HOLDING, HOVER, LOW, LOWER, OPEN, OPENING, OPENS, ROOM, SAG_MOST, TOUCH, Aim, Pick, Recorder,  # noqa: E402
-                  Trouble)
-from reach import (CUBE_BOX, HELD, HELD_DOWN, ELBOW, FLEX, JAW, PAN, ROLL, SHOULDER, TOUCHING, UP, CantReach,  # noqa: E402
-                   Reach)
+from pick import (CRUISE, EMPTY, FASTEST, FREE, GRID, HANGS, HOVER, LIFTING, LOW, LOWER, OPEN, OPENS, RISEN, ROOM,  # noqa: E402
+                  SAG_MOST, SHORT, TOUCH, Aim, Pick, Recorder, Stepper, Trouble)
+from reach import CUBE_BOX, HELD, HELD_DOWN, JAW, PAN, ROLL, TOUCHING, UP, CantReach, Reach  # noqa: E402
 from rest import REST  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting, write  # noqa: E402
 from table import TABLE, NotMeasured, measured  # noqa: E402
-from touch_markers import Fingertip  # noqa: E402
 from tray import BOX, NotABox, Tray  # noqa: E402
 
 WINDOW = "Talos: sort blocks"
 BLUE = (255, 160, 60)
 PANEL = 470                     # px: how wide the words' part of the window is
-KEYS = ("click = choose a block", "G = that one in the box", "A = all    1 = green    2 = orange", "X = choose the box again    Backspace = undo",
-        "Space = STOP    B = go back", "T = motors on / off (hold it)", "R = where it rests    Esc = quit")
+KEYS = ("click = choose a block", "G = that one in the box", "A = all    1 = green    2 = orange", "X = choose the box again    L = its open lid",
+        "Space = STOP    B = go back", "T = motors on / off (hold it)", "R = where it rests    Backspace = undo    Esc = quit")
 ON_IT = 22.0                    # mm: a click this close to a block's middle means that block
 TIGHT = 7.0                     # mm: the fixed finger's room on the way down, if pick.py's ROOM doesn't fit
 ABOVE_BOX = 28.0                # mm: fingertips above what the arm keeps off. A held block reaches 14 mm lower, or 18 leaning
 PILE = 30.0                     # mm higher still over the box: what's in there can stick out. A cube was knocked out of the jaw
                                 # by a bar that stood in the box (2026-12-26)
-LIFTING = np.radians(30)        # rad/s: with a block, off the table ...
-EASY, RISEN = np.radians(15), 10.0      # rad/s, mm: ... but only this fast until the fingertips have come up this much.
-                                # The block tips flat against the finger then, and the jaw closes too slowly to keep up
-                                # with more: from 22 deg/s a standing bar can slide out (2026-12-26, in simulation)
-RISING, EASILY = 55.0, 28.0     # mm/s of the fingertips: and never faster than this, or only this while it goes easy
-GENTLY = 15.0                   # mm/s: ... and no faster than this either, so long. It's the height that counts: a lift without detours goes
-                                # up 4 times as fast at 15 deg/s as one that leans to and fro, and then bars slide out (2026-12-27, the same)
-STRAIGHT = 30.0                 # mm: it's told to lift a block straight up this much before anything else. It's off the table by then,
-                                # however far the lifting joints trail behind
-HANGS, OVER_BOX = 10.0, 25.0    # mm: on the way it stays this much higher over the blocks, as it may hang low, and over the box,
-                                # as what's in there can stick out. PILE leaves a leaning block just a little more than that
-ONTO = 0.2                      # s: how gradually one move turns into the next
-LIFTERS = [SHOULDER, ELBOW, FLEX]
-GRID, RISE = 0.03, 10.0         # s between the poses of a move, mm between those it goes straight up by
+OVER_BOX = 25.0                 # mm: on the way it stays this much higher over the box, as what's in there can
+                                # stick out. PILE leaves a leaning block just a little more than that
 ALMOST = 30.0                   # mm: the jaw starts to open when the fingertips are this close to their place over the box. They
                                 # get there while it opens
-LETS_GO, FREE = np.radians([60, 12])            # rad/s, rad: how fast the jaw opens there, and how far before it leaves. The
-                                # rest it opens on the way. With its strength capped it can't do more than about 55 deg/s
+LETS_GO = np.radians(60)        # rad/s: how fast the jaw opens there. It leaves once the block is free, and opens the
+                                # rest on the way. With its strength capped it can't do more than about 55 deg/s
 CLOSED = np.radians(24)         # the jaw, about, with a block in it
 ASKEW = np.radians(12)          # a bar or lying cylinder that can't be taken square may be taken this far off: the jaw turns it
 MOSTLY = 0.7                    # a block must be found in this much of the last pictures
@@ -99,8 +85,6 @@ LOOSE, DROOPS = 6.0, 10.0       # mm: so at the end it takes this much more for 
                                 # more droop. A touch is gentle there: 10 mm of push is 1 or 2 N
 SLID = np.radians(6)            # the jaw closing this much further than where it met a block means it's gone. A block that
                                 # only settles in the jaw is 2 to 4 deg, one that slips out is 8 (2026-12-26)
-PUSH_ON, STAYS = 0.3, np.radians(2)     # s, rad: then the jaw is told to close on for this long. If it moves less than this,
-                                # there's still something in it: a tilted block that has gone flat can be 7 deg
 BITE = 9.0                      # mm: both fingers should reach at least this far below the block's top. That counts most of
                                 # all: with less, the higher one slides over the top (a far lying cylinder, in simulation)
 PARALLEL, TILTED = np.radians(12), 10.0         # the fingers may be this far off parallel to the block. More counts against a grip
@@ -121,7 +105,6 @@ MARGIN = 40.0                   # mm from a marker's middle that has to be in vi
 CLOSE_BY = 100.0                # mm: blocks may lie from about here on, also where it can't take them
 ROLLED = 50.0                   # mm: how far from where it was a block may be after a miss
 LOOK = 6.0                      # s: how long it waits for a clear picture
-TICK = 0.02                     # s between the steps of the job
 
 
 class Sort(Pick):
@@ -134,11 +117,12 @@ class Sort(Pick):
         self.blocks = None              # what's on the table, or None while that isn't clear
         self.unclear = False            # there's also something that might be blocks touching
         self.chosen, self.corners, self.dropped = None, [], 0
+        self.lid_next = False           # the next click is the lid's edge
         self.was = None                 # the box there was, while a new one is being clicked
         self.slipped, self.floppy, self.low = SLID, False, False
         self.deeper = 0.0               # mm lower than LOW: what it took to get a grip, so the table is lower than it thinks
         self.empties = 0                # times the jaw closed on nothing at all, at this block
-        self.lowest, self.good_at = Fingertip(), -9.0
+        self.good_at = -9.0
         self.markers = list(MarkerFinder().centres.values())
         self.at_box = False             # it has just let go of a block, over the box
         if self.tray is not None:       # so B stays off it too, before anything else
@@ -187,6 +171,9 @@ class Sort(Pick):
             if len(self.corners) == 4:
                 self._set_box()
             return
+        if self.lid_next:
+            self._set_lid(seen)
+            return
         near = [(np.hypot(*(lifted(b.centre, b.height / 2, self.camera) - seen)), k) for k, b in enumerate(self.blocks or [])]
         if near and min(near)[0] < ON_IT:
             self.chosen = self.blocks[min(near)[1]]
@@ -214,7 +201,42 @@ class Sort(Pick):
             return
         if self.box:
             tray.save(self.box)
-        self.note = f"Got the box: {tray.size[0] / 10:.1f} x {tray.size[1] / 10:.1f} cm. Wrong? X = click it again."
+        self.note = f"Got the box: {tray.size[0] / 10:.1f} x {tray.size[1] / 10:.1f} cm. Wrong? X. Open lid? L."
+
+    def lid(self):
+        """The next click is the lid. Once more: there is none."""
+        if self.tray is None or self.state == "working":
+            return
+        if self.lid_next:
+            self._set_lid(None)
+        else:
+            self.lid_next, self.chosen, self.note = True, None, ""
+
+    def _set_lid(self, seen):
+        """seen: where the middle of its far edge was clicked, mm on the table plane. None: it has no lid."""
+        was, self.lid_next = self.tray.lid, False
+        try:
+            if seen is None:
+                self.tray.lid = None
+            else:
+                self.tray.click_lid(seen, self.camera)
+            self._new_reach()
+            if self.rest.pose is not None and "box" in self.reach.touching(self.rest.pose)[1]:
+                raise CantReach("The lid is where the arm rests.")
+            self._over_box("bar")
+        except (NotABox, CantReach) as e:
+            self.tray.lid, self.note = was, str(e) if isinstance(e, NotABox) else f"{e} Turn the box so the lid is on the far side, then X."
+            self._new_reach()
+            return
+        if self.box:
+            self.tray.save(self.box)
+        self.note = f"Got the lid: its edge is {self.tray.lid[2] / 10:.0f} cm up." if self.tray.lid else "No lid, then."
+
+    def _new_reach(self):
+        self.reach = self.make_reach(self.tray)
+        if self.camera is not None:
+            self.reach.place_phone(self.camera)
+        self._surround([])
 
     def new_box(self):
         """Click the box again, from the first corner, at any time: a working arm stops for it."""
@@ -222,9 +244,11 @@ class Sort(Pick):
         if self.state == "working":
             self.stop("Stopped. Is the arm in front of the box? B = go back first.")
         self.was, self.tray, self.corners, self.chosen = self.tray or self.was, None, [], None
+        self.lid_next = False
 
     def undo(self):
         """Take back the last corner. With none left, it's the old box after all."""
+        self.lid_next = False
         if self.tray is not None or self.state == "working":
             return
         if self.corners:
@@ -239,6 +263,8 @@ class Sort(Pick):
             return f"Click the 4 top corners of the box's opening ({len(self.corners)} of 4)", YELLOW
         if self.driver.lost >= LOST or self.state != "ready" or not self.driver.torque:
             return super().headline()
+        if self.lid_next:
+            return "Click the middle of the lid's far edge. No lid: L again", YELLOW
         if self.blocks is None:
             return "Looking... Keep the arm and your hands out of the way", YELLOW
         if not self.blocks:
@@ -408,6 +434,7 @@ class Sort(Pick):
         elif not one and not wanted:
             self.note = f"No {colour + ' ' if colour else ''}blocks on the table."
         else:
+            self.lid_next = False
             self.reach.place_phone(self.camera)
             self.home = self.driver.goal.copy() if self.rest.pose is None else self.rest.pose.copy()
             self._surround([])
@@ -613,64 +640,6 @@ class Sort(Pick):
                 return True
         return False
 
-    def _sweep(self, rise, goal, lifting):
-        """One flowing move from rise[0] to goal: a bit straight up along `rise`, then the lifting joints go on to goal while
-        the others turn there, as soon as that's clear of everything. It takes the quickest that is. Returns (poses,
-        rad/s towards each). lifting=False: the other way, from goal down to rise[0], with an empty jaw. Raises CantReach."""
-        rise, goal = np.array(rise), np.array(goal)
-        joints, fast = slice(0, JAW if lifting else None), LIFTING if lifting else CRUISE
-        up = np.append(0, np.cumsum(np.abs(np.diff(rise, axis=0))[:, joints].max(axis=1))) / fast      # s, like the rest
-        n, ways = int(ONTO / GRID) // 2, []
-
-        def rounded(q):
-            """Its corners, over ONTO s."""
-            return np.array([np.convolve(np.pad(c, n, "edge"), np.ones(2 * n + 1) / (2 * n + 1), "valid") for c in q.T]).T
-
-        for k in range(min(int(STRAIGHT / RISE), len(rise) - 1) if lifting else 1, len(rise)):
-            there = up[k] + np.abs(goal - rise[k])[LIFTERS].max() / fast
-            far = max(np.abs(goal - rise[k])[[PAN, ROLL] if lifting else [PAN, ROLL, JAW]].max(), 1e-6)
-            t = np.arange(0, there + far / LIFTING + 1, GRID)
-            to = np.where(np.isin(np.arange(6), LIFTERS), goal, rise[k])
-            lift = np.array([np.interp(t, [*up[:k + 1], there], [*rise[:k + 1, j], to[j]]) for j in range(6)]).T
-            off = slow = 0.0
-            if lifting:         # s: when it's off the table, and when it's up high. Until then nothing goes at CRUISE
-                high = np.array([self.reach.tip_height(q) for q in rounded(lift)[:int(there / GRID) + 1]])
-                off, slow = (t[np.argmax(high > high[0] + h)] for h in (STRAIGHT, HOVER - LOW))
-                off += ONTO / 2         # so by then it is off the table too, even with the lifting joints LATE
-            for leave in np.arange(off, max(off, up[-1]) + 0.1, 0.1):
-                turned = LIFTING * np.clip(np.minimum(t, slow) - leave, 0, None) + CRUISE * np.clip(t - max(slow, leave), 0, None)
-                took = max(there, t[np.argmax(turned >= far)])
-                ways.append((round(took, 1), -leave, k, lift[t < took + ONTO + GRID], np.outer(np.minimum(turned / far, 1), goal - to)))
-        for _, _, _, lift, turned in sorted(ways, key=lambda w: w[:3]):         # if it's all the same, straight up for longer
-            stops = rounded(lift + turned[:len(lift)])
-            stops[0], stops[-1] = rise[0], goal
-            if not lifting:
-                stops = stops[::-1]
-            step = np.abs(np.diff(stops, axis=0))[:, joints].max(axis=1)
-            took = np.maximum(step / CRUISE, GRID)
-            if self.reach.clear(stops, np.append(0, np.cumsum(took))):
-                return stops[1:][step > 1e-4], (step / took)[step > 1e-4]
-        raise CantReach("There's no clear way.")
-
-    def _along(self, stops, speeds, gently=False):
-        """Go there without stopping. gently: until the block is off the table."""
-        d, high_up = self.driver, self.reach.tip_height
-        start, slow = high_up(d.angles), speeds
-        if gently:
-            up = np.abs(np.diff([high_up(q) for q in (d.goal, *stops)]))
-            per_mm = np.abs(np.diff([d.goal, *stops], axis=0))[:, :JAW].max(axis=1) / np.maximum(up, 1e-3)
-            speeds = np.minimum(speeds, RISING * per_mm)
-            slow = np.minimum(np.minimum(speeds, EASY), GENTLY * per_mm)
-
-        def watch(q, goal):         # in the driver's thread
-            nonlocal slow
-            if high_up(q) > start + RISEN:
-                slow = speeds
-            elif gently and d.met is not None and q[JAW] < d.met - self.slipped:
-                return goal         # it slid out already, so the block is still where it was
-            d.speed = slow[-len(d.route)]
-        yield from self._move(stops, EASY, watch, stop=False)
-
     def _one(self, block):
         """Take a block and drop it in the box."""
         self.doing = f"Grabbing the {block.name}"
@@ -747,19 +716,6 @@ class Sort(Pick):
         self.dropped += 1
         self.at_box = True
 
-    def _has_it(self):
-        """As _holding, but if the jaw has closed a lot further, it finds out whether the block slipped out or only settled."""
-        d = self.driver
-        if self._holding() or d.met is None or d.angles[JAW] < EMPTY:
-            return self._holding()
-        at = float(d.angles[JAW])
-        d.grip(at, HOLDING)
-        while not d.past or d.past[-1][0] - d.past[0][0] < PUSH_ON:
-            yield
-        has = d.angles[JAW] > at - STAYS
-        self.log(f"the jaw went on to {np.degrees(at):.0f} deg, and with a push to {np.degrees(d.angles[JAW]):.0f}: {'settled' if has else 'gone'}")
-        return has
-
     def _close(self, xy, opens, height):
         met = yield from super()._close(xy, opens, height)
         self.empties += met < EMPTY
@@ -770,20 +726,6 @@ class Sort(Pick):
         if self.empties > 1:
             return None
         return (yield from super()._lower(xy, opens, height))
-
-    def _regrip(self, xy, opens, height):
-        """It slid off just above the table: take the block again, a little lower. Returns whether it has it."""
-        lower = yield from self._lower(xy, opens, height)
-        return lower is not None and self._holding()
-    def _rise(self, xy, low, high, opens, jaw):
-        """Poses straight up from there, as far as it can."""
-        poses = []
-        try:
-            for h in np.append(np.arange(low + RISE, high - RISE / 2, RISE), high):
-                poses.append(self._pose(xy, h, opens, jaw))
-        except CantReach:
-            pass
-        return poses
 
     def _to_block(self, xy, opens, floor):
         """From over the box to above a block."""
@@ -845,26 +787,6 @@ class Sort(Pick):
         yield from super()._home()
 
 
-class Stepper(threading.Thread):
-    """Takes the job a step further 50 times a second, also during the 0.1 s of work on each picture: the arm stands still
-    until its next move is told. Anything else that uses `pick` holds `lock` meanwhile."""
-
-    def __init__(self, pick):
-        super().__init__(daemon=True)
-        self.pick, self.lock, self.running, self.error = pick, threading.RLock(), True, None
-
-    def run(self):
-        while self.running:
-            time.sleep(TICK)
-            with self.lock:
-                try:
-                    self.pick.tick()
-                except Exception as e:          # loop() raises it again, which ends the program
-                    self.error = e
-                    self.pick.driver.stop()
-                    return
-
-
 def beside(shown, rows):
     """The words go in a panel next to the picture: written over it, they'd hide the box."""
     panel = np.full((shown.shape[0], PANEL, 3), 45, np.uint8)
@@ -885,6 +807,8 @@ def draw_all(out, pick, table, camera, scale):
     if pick.tray is not None:
         rim = px(pick.tray.rim(camera))
         cv2.polylines(out, [rim], True, BLUE, 3, cv2.LINE_AA)
+        if pick.tray.lid:
+            cv2.polylines(out, [px(pick.tray.lid_edge(camera))], True, BLUE, 2, cv2.LINE_AA)
         write(out, "box", tuple(int(v) for v in rim.mean(axis=0) - (18, 0)), BLUE, 0.7)
     for at in px(np.array(pick.corners)) if pick.corners else []:
         cv2.circle(out, tuple(at.tolist()), 6, BLUE, -1, cv2.LINE_AA)
@@ -927,13 +851,14 @@ def main():
             table = str(e)
 
         def make_reach(tray):
-            return Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX, tray=tray and tray.solid, lean=LEAN)
+            return Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX, tray=tray and tray.solid, lean=LEAN,
+                         lid=tray and tray.slab)
 
-        pick = Sort(driver, make_reach, Aim(by_eye=HERE / "aim.json"), table, rest=REST)
+        pick = Sort(driver, make_reach, Aim(by_eye=HERE / "aim.json", short=SHORT), table, rest=REST)
         if not callable(table):
             pick.note = table
         elif pick.tray is not None:
-            pick.note = "Is the blue outline on the box? If the box has moved: X."
+            pick.note = "Is the blue outline on the box? If the box has moved: X. Open lid: L."
         pick.log = lambda text: print("      " + text, flush=True)
         stepper = Stepper(pick)
         driver.start()
@@ -1023,7 +948,7 @@ def loop(cam, finder, driver, pick, stepper):
                 pick.stop()
         elif 0 < code < 256:
             act = {"t": pick.motors, "g": lambda: pick.go(one=True), "a": pick.go, "1": lambda: pick.go("green"),
-                   "2": lambda: pick.go("orange"), "x": pick.new_box, "\b": pick.undo, "b": pick.go_back,
+                   "2": lambda: pick.go("orange"), "x": pick.new_box, "l": pick.lid, "\b": pick.undo, "b": pick.go_back,
                    "r": pick.choose_rest}.get(chr(code).lower())
             if act:
                 with stepper.lock:

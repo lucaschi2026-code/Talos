@@ -50,13 +50,14 @@ from find_markers import MarkerFinder  # noqa: E402
 from find_object import camera_position  # noqa: E402
 from joints import TORQUE_LIMIT  # noqa: E402
 from phone_camera import PORT, PhoneCamera  # noqa: E402
-from reach import CUBE_BOX, JAW, ROLL, CantReach, Reach  # noqa: E402
+from reach import CUBE_BOX, ELBOW, FLEX, JAW, PAN, ROLL, SHOULDER, CantReach, Reach  # noqa: E402
 from rest import REST, Rest, past_limit  # noqa: E402
 from table import TABLE, NotMeasured, measured  # noqa: E402
 from touch_markers import Fingertip  # noqa: E402
 from see_markers import GREEN, RED, WHITE, YELLOW, draw, screen_room, summary, waiting  # noqa: E402
 
 OUT = HERE / "placed.json"
+SHORT = HERE / "short.json"     # how far short the arm lands, by reach: from learn_aim.py
 WINDOW = "Talos: grab and place"
 CRUISE, SLOW, OPENING, CLOSING = np.radians([45, 8, 40, 12])    # rad/s for the fastest joint: up high, near the
                                 # table, the jaw. At 60 up high it'd hit something in its way twice as hard as at 30,
@@ -105,7 +106,25 @@ BY_EYE = 0.3                    # how much a try by eye counts, against 1 for a 
 FAR_OFF = 30.0                  # mm: a bigger miss than this can't be right
 NEAREST, FARTHEST = 130.0, 250.0        # mm of reach where it may be put: the table is measured to 280
 RISE = 50.0                     # mm/s of the fingertips on the way up, at most: faster, and what's in the jaw can slide out
+LIFTING = np.radians(30)        # rad/s: with a block, off the table ...
+EASY, RISEN = np.radians(15), 10.0      # rad/s, mm: ... but only this fast until the fingertips have come up this much.
+                                # The block tips flat against the finger then, and the jaw closes too slowly to keep up
+                                # with more: from 22 deg/s a standing bar can slide out (2026-12-26, in simulation)
+RISING = 55.0                   # mm/s of the fingertips: and never faster than this
+GENTLY = 15.0                   # mm/s: ... and no faster than this either, so long. It's the height that counts: a lift without detours goes
+                                # up 4 times as fast at 15 deg/s as one that leans to and fro, and then bars slide out (2026-12-27, the same)
+STRAIGHT = 30.0                 # mm: it's told to lift a block straight up this much before anything else. It's off the table by then,
+                                # however far the lifting joints trail behind
+ONTO = 0.2                      # s: how gradually one move turns into the next
+LIFTERS = [SHOULDER, ELBOW, FLEX]
+GRID, EVERY = 0.03, 10.0        # s between the poses of a move, mm between those it goes straight up by
+PUSH_ON, STAYS = 0.3, np.radians(2)     # s, rad: then the jaw is told to close on for this long. If it moves less than this,
+                                # there's still something in it: a tilted block that has gone flat can be 7 deg
+HANGS = 10.0                    # mm: on the way it stays this much higher over other things, as it may hang low
+FREE, WIDE = np.radians([12, 52])       # rad: how far the jaw opens before what was in it is free, and how wide to leave with
+TICK = 0.02                     # s between the steps of the job
 IN_VIEW = 25.0                  # mm inside the edge of where the camera looks for it
+LOOKING, OUT_FOR = "Looking where it ended up", 0.3     # s: the picture is a little late, so the arm has to be gone this long
 THERE = 5.0                     # mm: closer to where it already is than this and there's nothing to do
 SPOTS = [(r * np.cos(np.radians(a)), r * np.sin(np.radians(a))) for r, a in
          ((195, 0), (180, 28), (215, 16), (170, 48), (220, -8), (175, -22), (205, 38), (190, -32))]
@@ -118,19 +137,35 @@ def unit(a):
 class Aim:
     """Turns where the camera sees the cube into where the arm must go, from the misses measured so far."""
 
-    def __init__(self, path=OUT, by_eye=None):
+    def __init__(self, path=OUT, by_eye=None, short=None):
+        """short: learn_aim.py's curve. Misses from before that don't count any more: the arm has changed since."""
         self.path = path
+        self.short = json.loads(short.read_text()) if short and short.exists() else None
         self.tries = json.loads(path.read_text())["tries"] if path and path.exists() else []
         self.by_eye = json.loads(by_eye.read_text())["tries"] if by_eye and by_eye.exists() else []
 
     def miss(self, seen):
-        seen = np.asarray(seen, float)
-        total, weights = 0.2 * FIRST_GUESS * seen / max(np.hypot(*seen), 1.0), 0.2
+        seen, since = np.asarray(seen, float), self.short["time"] if self.short else ""
+        total, weights = 0.2 * self._out(seen), 0.2
         for t, arm, count in [(t, t["arm_mm"], 1) for t in self.tries] + \
                              [(t, t["joints_say_mm"][:2], BY_EYE) for t in self.by_eye]:
-            w = count * np.exp(-np.sum((seen - t["camera_mm"]) ** 2) / (2 * NEARBY ** 2))
-            total, weights = total + w * (np.array(arm) - t["camera_mm"]), weights + w
+            if t.get("time", "9") < since:
+                continue
+            w, extra = count * np.exp(-np.sum((seen - t["camera_mm"]) ** 2) / (2 * NEARBY ** 2)), np.array(arm) - t["camera_mm"]
+            if self.short:              # only what the curve doesn't know yet
+                extra = extra - self._out(np.array(t["camera_mm"])) + self._out(seen)
+            total, weights = total + w * extra, weights + w
         return total / weights
+
+    def _out(self, seen):
+        """How much further the arm has to go there, as far as learn_aim.py knows: out, by the reach, and to its left, by which
+        way that is."""
+        r, way = float(np.hypot(*seen)), float(np.degrees(np.arctan2(seen[1], seen[0])))
+        out = seen / max(r, 1.0)
+        if not self.short:
+            return out * FIRST_GUESS
+        aside = np.interp(way, *self.short["aside"]) if "aside" in self.short else 0.0
+        return out * np.interp(r, self.short["seen_mm"], self.short["short_mm"]) + np.array([-out[1], out[0]]) * aside
 
     def add(self, seen, really, **more):
         """Remember a measured miss. Returns how far off the aim would have been there, mm, before knowing it."""
@@ -164,7 +199,7 @@ class Pick:
     def __init__(self, driver, reach, aim, table=lambda xy: 0.0, rest=None):
         """table: its height as f(xy), or a message saying why that isn't known."""
         self.driver, self.reach, self.aim, self.table = driver, reach, aim, table
-        self.rest, lowest = Rest(rest), Fingertip()
+        self.rest, self.lowest, lowest = Rest(rest), Fingertip(), Fingertip()      # one for each thread
         if callable(table):
             asking = threading.Lock()
 
@@ -405,13 +440,15 @@ class Pick:
         c, s = np.cos(turn), np.sin(turn)
         return np.array([c * sag[0] - s * sag[1], s * sag[0] + c * sag[1], min(grows * sag[2], self.sag_most)])
 
-    def _down(self, xy, opens, jaw, low, settle=True):
+    def _down(self, xy, opens, jaw, low, settle=True, high=HOVER):
         """Come down until it's `low`, or touches. Returns the height it got to, and whether it touched.
-        settle=False is for setting something down: it can't be put right at the bottom, so that's done just above it."""
-        high = HOVER
+        settle=False is for setting something down: it can't be put right at the bottom, so that's done just above it. high: where it is now."""
         if not settle:
-            high = NEAR
-            yield from self._move([self._pose(xy, h, opens, jaw) for h in np.append(np.arange(HOVER - 5, NEAR, -5.0), NEAR)], CRUISE / 2)
+            if high > NEAR:
+                yield from self._move(self._lowering(xy, opens, jaw), CRUISE / 2, stop=False)
+                high = NEAR
+            while not self._calm(3):
+                yield
             short = self._short(xy, NEAR)
             if np.abs(self.sag + short).max() < self.sag_most:
                 self.sag = self.sag + short
@@ -426,6 +463,10 @@ class Pick:
             self.log("touching something: pushing down does nothing")
             return low - self._short(xy, low)[2], True
         return low, False
+
+    def _lowering(self, xy, opens, jaw):
+        """Poses from HOVER straight down to where it starts to feel for the table."""
+        return [self._pose(xy, h, opens, jaw) for h in np.append(np.arange(HOVER - 5, NEAR, -5.0), NEAR)]
 
     def _glide(self, xy, opens, jaw, high, low, near, touch):
         """Down from `high` to `low` in one go, slower and slower, and from `near` on feeling for anything in the way.
@@ -507,6 +548,81 @@ class Pick:
     def _per_mm(stops):
         """How far the fastest joint goes for each mm up, rad, for stops 5 mm apart."""
         return np.abs(stops[1] - stops[0])[:JAW].max() / 5 if len(stops) > 2 else np.inf
+
+    def _rise(self, xy, low, high, opens, jaw):
+        """Poses straight up from there, as far as it can."""
+        poses = []
+        try:
+            for h in np.append(np.arange(low + EVERY, high - EVERY / 2, EVERY), high):
+                poses.append(self._pose(xy, h, opens, jaw))
+        except CantReach:
+            pass
+        return poses
+
+    def _sweep(self, rise, goal, lifting, empty=False):
+        """One flowing move from rise[0] to goal: a bit straight up along `rise`, then the lifting joints go on to goal while
+        the others turn there, as soon as that's clear of everything. It takes the quickest that is. Returns (poses,
+        rad/s towards each). empty: with nothing in the jaw, so it may go faster.
+        lifting=False: the other way, from goal down to rise[0], with an empty jaw. Raises CantReach."""
+        rise, goal = np.array(rise), np.array(goal)
+        held = lifting and not empty
+        joints, fast = slice(0, JAW if held else None), LIFTING if held else CRUISE
+        up = np.append(0, np.cumsum(np.abs(np.diff(rise, axis=0))[:, joints].max(axis=1))) / fast      # s, like the rest
+        n, ways = int(ONTO / GRID) // 2, []
+
+        def rounded(q):
+            """Its corners, over ONTO s."""
+            return np.array([np.convolve(np.pad(c, n, "edge"), np.ones(2 * n + 1) / (2 * n + 1), "valid") for c in q.T]).T
+
+        for k in range(min(int(STRAIGHT / EVERY), len(rise) - 1) if lifting else 1, len(rise)):
+            there = up[k] + np.abs(goal - rise[k])[LIFTERS].max() / fast
+            far = max(np.abs(goal - rise[k])[[PAN, ROLL] if held else [PAN, ROLL, JAW]].max(), 1e-6)
+            t = np.arange(0, there + far / LIFTING + 1, GRID)
+            to = np.where(np.isin(np.arange(6), LIFTERS), goal, rise[k])
+            lift = np.array([np.interp(t, [*up[:k + 1], there], [*rise[:k + 1, j], to[j]]) for j in range(6)]).T
+            off = slow = 0.0
+            if lifting:         # s: when it's off the table, and when it's up high. Until then nothing goes at CRUISE
+                high = np.array([self.reach.tip_height(q) for q in rounded(lift)[:int(there / GRID) + 1]])
+                off, slow = (t[np.argmax(high > high[0] + h)] if high.max() > high[0] + h else there for h in (STRAIGHT, HOVER - LOW))
+                slow = slow if held else 0.0
+                off += ONTO / 2         # so by then it is off the table too, even with the lifting joints LATE
+            for leave in np.arange(off, max(off, up[-1]) + 0.1, 0.1):
+                turned = LIFTING * np.clip(np.minimum(t, slow) - leave, 0, None) + CRUISE * np.clip(t - max(slow, leave), 0, None)
+                took = max(there, t[np.argmax(turned >= far)])
+                ways.append((round(took, 1), -leave, k, lift[t < took + ONTO + GRID], np.outer(np.minimum(turned / far, 1), goal - to)))
+        for _, _, _, lift, turned in sorted(ways, key=lambda w: w[:3]):         # if it's all the same, straight up for longer
+            stops = rounded(lift + turned[:len(lift)])
+            stops[0], stops[-1] = rise[0], goal
+            if not lifting:
+                stops = stops[::-1]
+            step = np.abs(np.diff(stops, axis=0))[:, joints].max(axis=1)
+            took = np.maximum(step / CRUISE, GRID)
+            if self.reach.clear(stops, np.append(0, np.cumsum(took))):
+                return stops[1:][step > 1e-4], (step / took)[step > 1e-4]
+        raise CantReach("There's no clear way.")
+
+    def _along(self, stops, speeds, gently=False):
+        """Go there without stopping. gently: until the block is off the table. Returns whether it slid out before that."""
+        d, high_up, slid = self.driver, self.reach.tip_height, False
+        start, slow = high_up(d.angles), speeds
+        if gently:
+            up = np.abs(np.diff([high_up(q) for q in (d.goal, *stops)]))
+            per_mm = np.abs(np.diff([d.goal, *stops], axis=0))[:, :JAW].max(axis=1) / np.maximum(up, 1e-3)
+            speeds = np.minimum(speeds, RISING * per_mm)
+            slow = np.minimum(np.minimum(speeds, EASY), GENTLY * per_mm)
+
+        def watch(q, goal):         # in the driver's thread
+            nonlocal slow, slid
+            if high_up(q) > start + RISEN:
+                slow = speeds
+            elif gently and d.met is not None and q[JAW] < d.met - self.slipped:
+                slid = True
+                return goal         # it slid out already, so the block is still where it was
+            d.speed = slow[-len(d.route)]
+            if len(d.route) == len(stops) and not gently:       # the jaw may have opened further while this was worked out:
+                d.speed = max(d.speed, EASY)                    # it shouldn't creep back to where that starts
+        yield from self._move(stops, EASY, watch, stop=False)
+        return slid
 
     def _home(self):
         self.doing = "Going back"
@@ -658,6 +774,63 @@ class Pick:
         yield from self._up(clear, opens, OPEN, height + 2)
         return way, left
 
+    def _carry(self, xy, opens, height, there, turn):
+        """Up and to just above its place in one go. Returns how high it is there."""
+        again, sag = 1, self.sag
+        while True:
+            rise = self._rise(xy, height, HOVER, opens, self.driver.met)
+            self.sag, self.guessed = self._guess(there), True
+            goal, high = self._pose(there, HOVER, turn, self.driver.met), NEAR
+            down = self._lowering(there, turn, self.driver.met)
+            self.reach.hold("cube")
+            try:
+                stops, speeds = self._sweep([self.driver.goal, *rise], goal, True)
+                way = [*stops, *down], np.append(speeds, np.full(len(down), CRUISE / 2))
+            except CantReach:
+                way, high = (rise, np.full(len(rise), LIFTING)), HOVER
+            finally:
+                self.reach.hold(None)
+            slid = yield from self._along(*way, gently=True)
+            has = yield from self._has_it()
+            if has and not slid:
+                break
+            self.sag = sag
+            if has:
+                continue                # it only settled in the jaw: up again from down here
+            if not (slid and again and (yield from self._regrip(xy, opens, height))):
+                raise Trouble(f"Dropped it on the way{' up' if slid else ''}. Press B, then try again.")
+            again, height = again - 1, height - (LOW - LOWER)
+        if high == HOVER:               # no clear way in one go: from up there, or by the way that folds up high
+            yield from self._hover(there, turn, self.driver.met)
+            if not (yield from self._has_it()):
+                raise Trouble("Dropped it on the way. Press B, then try again.")
+        return high
+
+    def _leave(self, at, xy, opens, height):
+        """Open the jaw just far enough, step back from the cube, then up and home in one go while it opens further."""
+        while not self._calm(3):
+            yield
+        d, free = self.driver, min(self.driver.met + FREE, WIDE - np.radians(5))
+        d.grip(None, OPENS)
+        yield from self._no_note()
+        d.go([self._pose(xy, height, opens, jaw) for jaw in (free, WIDE)], OPENING / 2)
+        while d.note or d.angles[JAW] < free:
+            yield
+        clear = np.asarray(xy) - unit(opens) * BACK_OFF         # a finger that touches it would drag it up
+        back = self._pose(clear, height + 2, opens, WIDE)       # nothing holds the arm up any more, so it sinks a little
+        self.reach.place_thing(at, opens)
+        try:
+            stops, speeds = self._sweep([back, *self._rise(clear, height + 2, HOVER, opens, WIDE)], self.home, True, empty=True)
+        except CantReach:
+            yield from self._move([back], OPENING, stop=False)
+            yield from self._up(clear, opens, WIDE, height + 2)
+            yield from self._home()
+            return
+        finally:
+            self.reach.place_thing((5000, 5000), 0)
+        self.doing = "Going back"
+        yield from self._along([back, *stops], np.append(OPENING, speeds))
+
     def _rounds(self, cube, times, measure=True):
         at, along, room = cube.centre + self.aim.miss(cube.centre), cube.along, ROOM
         for n in range(times):
@@ -665,38 +838,47 @@ class Pick:
             spot = self._next_spot(at) if target is None else target + self.aim.miss(target)
             self.doing = f"Grabbing the cube ({n + 1} of {times})" if times > 1 else "Grabbing the cube"
             opens = self._ways(at, along, room)[0]
+            self.sag, self.guessed = self._guess(self._beside(at, opens, room)), self.hung is not None
             xy, height = yield from self._squeeze(at, opens, room)
-            yield from self._up(xy, opens, self.driver.met, height)
-            if not self._holding():
-                raise Trouble("Dropped it on the way up. Press B, then try again.")
 
             self.doing = "Carrying it"
-            opens = self._ways(spot, np.arctan2(spot[1], spot[0]), 0.0)[0]
-            there = self._beside(spot, opens)
-            yield from self._hover(there, opens, self.driver.met)
-            if not self._holding():
-                raise Trouble("Dropped it on the way. Press B, then try again.")
+            turn = self._ways(spot, np.arctan2(spot[1], spot[0]), 0.0)[0]
+            there = self._beside(spot, turn)
+            high = yield from self._carry(xy, opens, height, there, turn)
+            opens = turn
             self.doing = "Setting it down"
-            down, touched = yield from self._down(there, opens, self.driver.met, height, settle=False)
+            down, touched = yield from self._down(there, opens, self.driver.met, height, settle=False, high=high)
             if touched:                         # stop pressing, or it springs when it lets go and drags the cube
                 down += 2.0
-                yield from self._move([self._pose(there, down, opens, self.driver.met)], SLOW)
-            way1, along1 = yield from self._let_go(there, opens, down)
+                yield from self._move([self._pose(there, down, opens, self.driver.met)], SLOW, stop=False)
             if not measure:
-                yield from self._home()
+                self.recent.clear()
+                self.cube, clear = None, None
+                around = [(*(spot + SIDE * np.array(c)), z) for c in ((-1, -1), (-1, 1), (1, -1), (1, 1)) for z in (0, SIDE)]
+                for _ in self._leave(spot, there, opens, down):         # it looks as soon as the arm is out of the way
+                    if target is not None and self.doing == "Going back":
+                        if self.lowest.hides(self.driver.angles, self.camera, around):
+                            clear = None
+                        else:
+                            clear = self.now if clear is None else clear
+                            if self.now - clear > OUT_FOR:
+                                self.doing = LOOKING
+                    yield
                 self.done += 1
                 self.note = f"{self.done} placed."
                 if target is not None:
                     self.target = None
-                    self.doing = "Looking where it ended up"
-                    self.recent.clear()
-                    self.cube, since = None, self.now
+                    self.doing, since = LOOKING, self.now
                     while self.cube is None and self.now - since < 5:
                         yield
                     self.note = f"{self.done} placed, but the camera can't see it." if self.cube is None else \
                         f"{self.done} placed, {np.hypot(*(self.cube.centre - target)):.0f} mm from where you clicked."
+                while not self.driver.settled():
+                    yield
                 return
 
+            way1, along1 = yield from self._let_go(there, opens, down)
+            self.guessed = False                # to measure, it has to be right over it
             self.doing = "Squeezing it square, to measure where it is"
             turned = next((o for o in self._ways(spot, opens, ROOM_KNOWN)
                            if abs(np.cos(o - opens)) < 0.5), None)
@@ -707,7 +889,7 @@ class Pick:
             really = np.linalg.solve(np.array([way1, way2]), [along1, along2])
 
             yield from self._home()
-            self.doing = "Looking where it ended up"
+            self.doing = LOOKING
             self.recent.clear()
             self.cube, since = None, self.now
             while self.cube is None:
@@ -741,6 +923,44 @@ class Pick:
             except CantReach:
                 continue
         raise Trouble("No free spot to set it down on. Move the cube to the middle.")
+
+    def _has_it(self):
+        """As _holding, but if the jaw has closed a lot further, it finds out whether the block slipped out or only settled."""
+        d = self.driver
+        if self._holding() or d.met is None or d.angles[JAW] < EMPTY:
+            return self._holding()
+        at = float(d.angles[JAW])
+        d.grip(at, HOLDING)
+        while not d.past or d.past[-1][0] - d.past[0][0] < PUSH_ON:
+            yield
+        has = d.angles[JAW] > at - STAYS
+        self.log(f"the jaw went on to {np.degrees(at):.0f} deg, and with a push to {np.degrees(d.angles[JAW]):.0f}: {'settled' if has else 'gone'}")
+        return has
+
+    def _regrip(self, xy, opens, height):
+        """It slid off just above the table: take the block again, a little lower. Returns whether it has it."""
+        lower = yield from self._lower(xy, opens, height)
+        return lower is not None and self._holding()
+
+
+class Stepper(threading.Thread):
+    """Takes the job a step further 50 times a second, also during the 0.1 s of work on each picture: the arm stands still
+    until its next move is told. Anything else that uses `pick` holds `lock` meanwhile."""
+
+    def __init__(self, pick):
+        super().__init__(daemon=True)
+        self.pick, self.lock, self.running, self.error = pick, threading.RLock(), True, None
+
+    def run(self):
+        while self.running:
+            time.sleep(TICK)
+            with self.lock:
+                try:
+                    self.pick.tick()
+                except Exception as e:          # loop() raises it again, which ends the program
+                    self.error = e
+                    self.pick.driver.stop()
+                    return
 
 
 def draw_target(out, target, table, scale):
@@ -819,7 +1039,7 @@ def main():
             print(f"Table: measured {time.strftime('%d %b, %H:%M', time.localtime(TABLE.stat().st_mtime))}", flush=True)
         except NotMeasured as e:
             table = str(e)
-        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json"), table,
+        pick = Pick(driver, Reach(arm.low, arm.high, thing="cube", box=CUBE_BOX), Aim(by_eye=HERE / "aim.json", short=SHORT), table,
                     rest=REST)
         if callable(table):
             pick.note = (f"Table measured {time.strftime('%d %b %H:%M', time.localtime(TABLE.stat().st_mtime))}. "
@@ -827,12 +1047,15 @@ def main():
         else:
             pick.note = table
         pick.log = lambda text: print("      " + text, flush=True)
+        stepper = Stepper(pick)
         driver.start()
+        stepper.start()
         print(f"On the phone, open {cam.url}", flush=True)
         try:
-            loop(cam, finder, driver, pick)
+            loop(cam, finder, driver, pick, stepper)
         finally:
-            driver.running = False
+            stepper.running = driver.running = False
+            stepper.join(1)
             driver.join(1)
             try:
                 if driver.torque:
@@ -844,53 +1067,66 @@ def main():
     cv2.destroyAllWindows()
 
 
-def loop(cam, finder, driver, pick):
+def loop(cam, finder, driver, pick, stepper):
     cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
     cv2.imshow(WINDOW, waiting(cam))
     room, number, picture, found, table, told = screen_room(), 0, None, {}, None, None
     record, clicks = Recorder(), []
     cv2.setMouseCallback(WINDOW, lambda event, x, y, *_: event == cv2.EVENT_LBUTTONDOWN and clicks.append((x, y)))
     while True:
+        if stepper.error:
+            raise stepper.error
+        with stepper.lock:              # a picture from before it starts looking doesn't count
+            busy = pick.state == "working" and not pick.doing.startswith("Looking")
         new, number = cam.read(number)
+        now = time.monotonic()
         if new is not None:
             picture, found = new, finder.detect(new)
             seen = finder.fit(found)
             table = seen or table
             cam.status, good = summary(finder, found, seen)
             good = seen is not None and (good or len(found) == 3)       # one marker hidden is fine
-            pick.see(time.monotonic(), the_cube(find_blocks(new, seen)) if seen else None,
-                     camera_position(seen, new.shape) if seen else None, good)
+            cube = the_cube(find_blocks(new, seen)) if seen and not busy else None
+            with stepper.lock:
+                pick.now = now
+                if not busy:
+                    pick.see(now, cube, camera_position(seen, new.shape) if seen else None, good)
         else:
-            pick.now = time.monotonic()
-        pick.tick()
-        record(time.monotonic(), new, pick, table)
+            pick.now = now
+        record(now, new, pick, table)
         if picture is not None:
-            shown = draw(picture, finder, found, table, None, room, pick.cube, "cube", draw_cube)
+            shown = draw(picture, finder, found, table, None, room, None if busy else pick.cube, "cube", draw_cube)
             scale = shown.shape[1] / picture.shape[1]
-            if clicks and table is not None:
-                pick.put_at(table.mm([np.array(clicks[-1]) / scale])[0])
-            if pick.target is not None and table is not None:
-                draw_target(shown, pick.target, table, scale)
-            rows = [pick.headline(), (pick.note, WHITE)]
+            with stepper.lock:
+                if clicks and table is not None:
+                    pick.put_at(table.mm([np.array(clicks[-1]) / scale])[0])
+                if pick.target is not None and table is not None:
+                    draw_target(shown, pick.target, table, scale)
+                rows = [pick.headline(), (pick.note, WHITE)]
             if cam.age() > 2:
                 rows.append(("No picture from the phone: keep the page open", RED))
             lines(shown, rows)
             cv2.imshow(WINDOW, shown)
         clicks.clear()
-        if (pick.state, pick.doing, pick.note) != told:
-            told = pick.state, pick.doing, pick.note
-            print(f"{pick.state}: {pick.doing or pick.headline()[0]} | {pick.note}", flush=True)
+        with stepper.lock:
+            now_told = pick.state, pick.doing, pick.note
+            if now_told != told:
+                told = now_told
+                print(f"{pick.state}: {pick.doing or pick.headline()[0]} | {pick.note}", flush=True)
         code = cv2.waitKeyEx(15)
         if code == 27 or cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
             record.close()
             return
         if code == 32:
-            pick.stop()
+            driver.stop()               # at once, even while the job is working something out
+            with stepper.lock:
+                pick.stop()
         elif 0 < code < 256:
             act = {"t": pick.motors, "g": lambda: pick.start(measure=False), "a": lambda: pick.start(len(SPOTS)),
                    "b": pick.go_back, "r": pick.choose_rest}.get(chr(code).lower())
             if act:
-                act()
+                with stepper.lock:
+                    act()
 
 
 if __name__ == "__main__":

@@ -45,7 +45,13 @@ for f, lens in ((1440, "the lens as assumed"), (1290, "a lens 10 % wider"), (158
           f"{lens}: its middle within {max(off):.1f} mm, its turn within {max(turned):.1f} deg")
 
 P = phone(1440)
-table = Table(P[:, [0, 1, 3]], {}, 0)
+table, wrong = Table(P[:, [0, 1, 3]], {}, 0), []
+spots = [(kind, (x, y), turn) for kind in ("cube", "lying cylinder") for x in (150, 190, 226) for y in (-183, -140, -60) for turn in (0, 20, 45, 80, 100, 110)]
+for kind, at, turn in spots:
+    found = [b.kind for b in find_blocks(picture_of(P, [(kind, at, turn)]), table)]
+    if found != [kind]:
+        wrong.append((kind, at, turn, found))
+check(not wrong, f"cubes and lying cylinders told apart almost straight below the camera ({len(spots) - len(wrong)} of {len(spots)}) {wrong[:3] or ''}")
 check(find_blocks(picture_of(P, []), table) == [], "nothing on an empty table")
 picture = picture_of(P, [("cube", (200, 90), 20), ("bar", (150, 0), 60), ("cylinder", (230, -60), 0)])
 start = time.perf_counter()
