@@ -19,7 +19,7 @@ x forward, y to the arm's left, from the pan axis.
 side, up to 4 mm, by which way it points. `learn_aim.py` works both out from the pictures of the last 30 grabs, in a few seconds and without the arm. Run it again when something on the arm has changed.
 
 `markers.json` holds the touches and the tape-measured distances (`ruler_mm`). `aim.json` holds the
-aim test's results; `aim_2026-12-24.json` has the ones from before the new gripper and the ring. `pictures/` and `.phone_cert/` stay on this laptop and aren't in git.
+aim test's results. `pictures/` and `.phone_cert/` stay on this laptop and aren't in git.
 
 ## What may move
 

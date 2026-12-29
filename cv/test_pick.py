@@ -23,7 +23,7 @@ from find_blocks import Block  # noqa: E402
 from joints import NAMES, SIM_MODEL, load_calibration, to_rad  # noqa: E402
 import pick  # noqa: E402
 import table as tables  # noqa: E402
-from pick import CLOSES, HERE as CV, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick, unit  # noqa: E402
+from pick import CLOSES, HOLDING, OPEN, OPENS, SPOTS, Aim, Pick, unit  # noqa: E402
 from reach import CUBE_BOX, ELBOW, JAW, PAN, Reach  # noqa: E402
 
 fails = []
@@ -385,7 +385,14 @@ def gentle():
     b.pick.go_back()
     b.run(60, lambda p: p.state == "ready")
     check(b.pick.state == "ready" and b.driver.met is None and b.arm.cube[1] < 13.5, "  B lets go of it and goes back")
-    aim = Aim(None, CV / "aim_2026-12-24.json")
+    by_eye = (  # (where the camera saw it, where the joints said it was): real tries, from before the new gripper
+            ((207.9, 11.4), (213.3, 4.6)), ((199.8, -117.9), (195, -134.2)), ((180.8, 120.9), (186.4, 120.8)),
+            ((240, -44.8), (243.6, -48.5)), ((200.8, 92.6), (201.3, 99)), ((256.1, -8.8), (255.8, -9)),
+            ((151.8, -13.7), (162.8, -19.3)), ((159.1, -87.1), (162.5, -105.4)), ((167.8, -112.5), (171.5, -127.2)))
+    with tempfile.TemporaryDirectory() as tmp:
+        file = Path(tmp) / "aim.json"
+        file.write_text(json.dumps(dict(tries=[dict(camera_mm=c, joints_say_mm=j) for c, j in by_eye])))
+        aim = Aim(None, file)
     right, middle = aim.miss((180, -100)), aim.miss((195, 0))
     check(right[1] < -8 and abs(middle[1]) < 6, f"tries by eye count: on the right it aims {-right[1]:.0f} mm further right, "
                                                  f"in the middle {-middle[1]:.0f}")
